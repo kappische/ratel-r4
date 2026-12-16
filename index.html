@@ -726,7 +726,7 @@ function stepVehicle(v, ctrl, dt) {
 }
 let bumpT = 0;
 let resimming = false;
-function bump(v, p, s) { if (resimming || performance.now() - bumpT < 150) return; bumpT = performance.now(); for (let i = 0; i < 6; i++) spawnSpark(p, 6); sndClank(Math.min(1, s / 10) * proxVol(p)); if (v === myVeh()) shake = Math.min(1, shake + s * 0.05); }
+function bump(v, p, s) { if (resimming || performance.now() - bumpT < 150) return; bumpT = performance.now(); for (let i = 0; i < 6; i++) spawnSpark(p, 6); sndClank(Math.min(1, s / 10), p.clone()); if (v === myVeh()) shake = Math.min(1, shake + s * 0.05); }
 
 /* ================= effects ================= */
 const puffTex = canvasTex(64, 64, (x) => { const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.5, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); });
@@ -786,7 +786,7 @@ function updateEffects(dt) {
   for (let i = 0; i < CAS.n; i++) {
     const c = CAS.items[i]; if (c.life > 4) continue; c.life += dt;
     c.v.y -= 9.8 * dt; c.p.addScaledVector(c.v, dt); c.r.x += c.v.length() * dt * 3; c.r.z += dt * 9;
-    const h = H(c.p.x, c.p.z) + 0.02; if (c.p.y < h) { c.p.y = h; if (c.v.y < -1) sndTink(proxVol(c.p) * 0.3); c.v.y *= -0.35; c.v.x *= 0.5; c.v.z *= 0.5; }
+    const h = H(c.p.x, c.p.z) + 0.02; if (c.p.y < h) { c.p.y = h; if (c.v.y < -1) sndTink(0.3, c.p.clone()); c.v.y *= -0.35; c.v.x *= 0.5; c.v.z *= 0.5; }
     _o3.position.copy(c.p); _o3.rotation.copy(c.r); _o3.scale.setScalar(c.life > 4 ? 0 : 1); _o3.updateMatrix(); CAS.mesh.setMatrixAt(i, _o3.matrix);
   }
   CAS.mesh.instanceMatrix.needsUpdate = true;
@@ -811,7 +811,7 @@ function impact(t) {
   else if (h.type === 'rock') { spawnSpark(p, 5); spawnDust(p, 0.4, '#c4805a'); }
   else if (h.type === 'prop') {
     const pr = PROPS[h.id];
-    if (pr.kind === 'drum') { for (let i = 0; i < 3; i++) spawnSpark(p, 7); sndPing(proxVol(p) * 0.25); }
+    if (pr.kind === 'drum') { for (let i = 0; i < 3; i++) spawnSpark(p, 7); sndPing(0.25, p.clone()); }
     else if (pr.kind === 'crate') { spawnDebris(p, 1, '#93683f', 3, 0.08); spawnDust(p, 0.3, '#b08a5c'); }
     else { spawnDebris(p, 1, '#5c7a3a', 3, 0.06); }
     if (t.mine && pr.alive && Number.isFinite(pr.hp)) { pr.hp -= 1; if (pr.hp <= 0) destroyProp(pr, true, true); }
@@ -819,7 +819,7 @@ function impact(t) {
   else if (h.type === 'veh' || h.type === 'person') { for (let i = 0; i < 3; i++) spawnSpark(p, 7); }
   else if (h.type === 'target') {
     const tg = TARGETS[h.id]; for (let i = 0; i < 3; i++) spawnSpark(p, 6);
-    if (t.mine) knockDown(tg, true); else if (!tg.down) sndPing(proxVol(p) * 0.6);
+    if (t.mine) knockDown(tg, true); else if (!tg.down) sndPing(0.6, p.clone());
   }
 }
 
@@ -844,24 +844,26 @@ function castRay(o, d, maxT, skipVeh, out) {
 }
 
 /* ================= audio ================= */
-let AC = null, master = null, noiseBuf = null, eng = null, whine = null, muted = false;
+let AC = null, master = null, noiseBuf = null, muted = false;
 function initAudio() {
   if (AC) { AC.resume && AC.resume(); return; }
   try {
     AC = new (window.AudioContext || window.webkitAudioContext)(); master = AC.createGain(); master.gain.value = 0.55; master.connect(AC.destination);
     noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     const o1 = AC.createOscillator(), o2 = AC.createOscillator(), f = AC.createBiquadFilter(), g = AC.createGain();
-    o1.type = 'sawtooth'; o2.type = 'square'; f.type = 'lowpass'; f.frequency.value = 500; g.gain.value = 0; o1.connect(f); o2.connect(f); f.connect(g); g.connect(master); o1.start(); o2.start(); eng = { o1, o2, f, g };
-    const w = AC.createOscillator(), wg = AC.createGain(); w.type = 'triangle'; wg.gain.value = 0; w.connect(wg); wg.connect(master); w.start(); whine = { w, wg };
   } catch (e) { AC = null; }
 }
-function noise(dur, type, freq, q, vol, offset = Math.random() * 0.5) { if (!AC || muted || vol < 0.01) return; const t = AC.currentTime, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = noiseBuf; f.type = type; f.frequency.value = freq; f.Q.value = q; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur); s.connect(f); f.connect(g); g.connect(master); s.start(t, offset, dur + 0.05); }
-function tone(f0, f1, dur, vol, type = 'sine') { if (!AC || muted || vol < 0.01) return; const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur); o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02); }
-const sndShot = v => { noise(0.09, 'bandpass', 900 + Math.random() * 400, 0.8, 0.5 * v); tone(150, 50, 0.09, 0.35 * v, 'triangle'); };
-const sndPing = v => tone(1500, 1350, 0.35, 0.25 * v);
-const sndBoom = v => { noise(1.1, 'lowpass', 500, 0.5, 0.9 * v, 0); tone(90, 30, 0.6, 0.6 * v); };
-const sndClank = v => { noise(0.15, 'bandpass', 400, 2, 0.5 * v); tone(220, 120, 0.12, 0.2 * v, 'square'); };
-const sndTink = v => tone(4200 + Math.random() * 800, 3800, 0.05, 0.08 * v);
+// 3D audio: every sound with a position goes through its own panner, placed in the world; the listener follows the camera
+function setPos(node, p) { if (node.positionX) { node.positionX.value = p.x; node.positionY.value = p.y; node.positionZ.value = p.z; } else node.setPosition(p.x, p.y, p.z); }
+function mkPanner(ref = 6, roll = 1.15) { const pn = AC.createPanner(); pn.panningModel = 'HRTF'; pn.distanceModel = 'inverse'; pn.refDistance = ref; pn.rolloffFactor = roll; pn.maxDistance = 500; pn.connect(master); return pn; }
+function outAt(pos, dur) { if (!pos) return master; if (camera.position.distanceToSquared(pos) > 300 * 300) return null; const pn = mkPanner(); setPos(pn, pos); setTimeout(() => { try { pn.disconnect(); } catch (e) { } }, (dur + 0.6) * 1000); return pn; }
+function noise(dur, type, freq, q, vol, offset = Math.random() * 0.5, pos = null) { if (!AC || muted || vol < 0.01) return; const dst = outAt(pos, dur); if (!dst) return; const t = AC.currentTime, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = noiseBuf; f.type = type; f.frequency.value = freq; f.Q.value = q; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur); s.connect(f); f.connect(g); g.connect(dst); s.start(t, offset, dur + 0.05); }
+function tone(f0, f1, dur, vol, type = 'sine', pos = null) { if (!AC || muted || vol < 0.01) return; const dst = outAt(pos, dur); if (!dst) return; const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur); o.connect(g); g.connect(dst); o.start(t); o.stop(t + dur + 0.02); }
+const sndShot = (v, p) => { noise(0.09, 'bandpass', 900 + Math.random() * 400, 0.8, 0.5 * v, undefined, p); tone(150, 50, 0.09, 0.35 * v, 'triangle', p); };
+const sndPing = (v, p) => tone(1500, 1350, 0.35, 0.25 * v, 'sine', p);
+const sndBoom = (v, p) => { noise(1.1, 'lowpass', 500, 0.5, 0.9 * v, 0, p); tone(90, 30, 0.6, 0.6 * v, 'sine', p); };
+const sndClank = (v, p) => { noise(0.15, 'bandpass', 400, 2, 0.5 * v, undefined, p); tone(220, 120, 0.12, 0.2 * v, 'square', p); };
+const sndTink = (v, p) => tone(4200 + Math.random() * 800, 3800, 0.05, 0.08 * v, 'sine', p);
 function proxVol(p) { return clamp(1 - camera.position.distanceTo(p) / 140, 0, 1); }
 
 /* ================= local player ================= */
@@ -952,8 +954,8 @@ function onKey(code) {
 function knockDown(t, mine) {
   if (t.down) return false;
   t.down = true; t.downUntil = performance.now() + (t.kind === 'plate' ? 6500 : 9000);
-  if (t.kind === 'plate') { sndPing(proxVol(t.c)); spawnDebris(t.c, 4, ['#d8322a', '#fff3e0'], 5, 0.12); }
-  else { sndBoom(proxVol(t.c)); spawnPuff(t.c, _sv.set(0, 0, 0), '#ffd08a', 1, 7, 0.45, 1, true); for (let i = 0; i < 8; i++) spawnPuff(t.c, _sv.set(Math.random() - 0.5, Math.random() * 0.6, Math.random() - 0.5).multiplyScalar(6), '#4a3c33', 1, 4, 2.2, 0.7, false); spawnDebris(t.c, 10, ['#2c2e33', '#ff7a1a', '#444'], 12, 0.2); t.g.visible = false; }
+  if (t.kind === 'plate') { sndPing(1, t.c.clone()); spawnDebris(t.c, 4, ['#d8322a', '#fff3e0'], 5, 0.12); }
+  else { sndBoom(1, t.c.clone()); spawnPuff(t.c, _sv.set(0, 0, 0), '#ffd08a', 1, 7, 0.45, 1, true); for (let i = 0; i < 8; i++) spawnPuff(t.c, _sv.set(Math.random() - 0.5, Math.random() * 0.6, Math.random() - 0.5).multiplyScalar(6), '#4a3c33', 1, 4, 2.2, 0.7, false); spawnDebris(t.c, 10, ['#2c2e33', '#ff7a1a', '#444'], 12, 0.2); t.g.visible = false; }
   if (mine) {
     me.score += t.pts; me.hits.push([t.id, ++me.hitSeq]); if (me.hits.length > 10) me.hits.shift();
     toast((t.kind === 'plate' ? 'Target' : 'Drone down') + '  +' + t.pts); $('cross').classList.add('hit'); setTimeout(() => $('cross').classList.remove('hit'), 160);
@@ -962,8 +964,8 @@ function knockDown(t, mine) {
   return true;
 }
 const expLight = new THREE.PointLight('#ffae5c', 0, 40, 1.6); scene.add(expLight);
-const sndCrack = v => { noise(0.25, 'bandpass', 1400, 1.5, 0.5 * v); noise(0.4, 'lowpass', 500, 0.6, 0.35 * v); };
-const sndCrunch = v => { noise(0.3, 'bandpass', 700, 1.2, 0.45 * v); tone(160, 90, 0.2, 0.15 * v, 'triangle'); };
+const sndCrack = (v, p) => { noise(0.25, 'bandpass', 1400, 1.5, 0.5 * v, undefined, p); noise(0.4, 'lowpass', 500, 0.6, 0.35 * v, undefined, p); };
+const sndCrunch = (v, p) => { noise(0.3, 'bandpass', 700, 1.2, 0.45 * v, undefined, p); tone(160, 90, 0.2, 0.15 * v, 'triangle', p); };
 function destroyProp(pr, mine, broadcast) {
   if (!pr || !pr.alive) return;
   pr.alive = false; pr.obj.visible = false; pr.respawnAt = performance.now() + PROP_KIND[pr.kind].respawn;
@@ -972,10 +974,10 @@ function destroyProp(pr, mine, broadcast) {
   else if (pr.kind === 'crate') {
     spawnDebris(c, 12, ['#93683f', '#6b4a2c', '#a87a4b'], 7, 0.22);
     for (let i = 0; i < 4; i++) spawnDust(_sv.set(c.x + (Math.random() - 0.5), c.y, c.z + (Math.random() - 0.5)), 0.8, '#c9a678');
-    sndCrack(proxVol(c));
+    sndCrack(1, c.clone());
   } else {
     spawnDebris(_sv.set(c.x, c.y + 0.4, c.z), 9, ['#5c7a3a', '#4c6a2f', '#6e8c45'], 6, 0.2);
-    spawnDust(_sv.set(c.x, c.y - 0.5, c.z), 1, '#d8b585'); sndCrunch(proxVol(c));
+    spawnDust(_sv.set(c.x, c.y - 0.5, c.z), 1, '#d8b585'); sndCrunch(1, c.clone());
   }
   if (broadcast) { me.props.push([pr.id, ++me.propSeq]); if (me.props.length > 16) me.props.shift(); publish(true); }
 }
@@ -988,7 +990,7 @@ function explode(c, mine, src) {
   for (let i = 0; i < 14; i++) spawnSpark(c, 16);
   spawnDebris(c, 12, src && src.blue ? ['#2f5f7a', '#2a2a2d', '#555'] : ['#b2392a', '#2a2a2d', '#555'], 14, 0.2);
   expLight.position.copy(c); expLight.position.y += 1.2; expLight.intensity = 120;
-  sndBoom(vol); shake = Math.min(1.2, shake + vol * 1.1);
+  sndBoom(1, c.clone()); shake = Math.min(1.2, shake + vol * 1.1);
   // blast: throw every buggy and car nearby (each player applies it to their own copies; the owner's updates confirm it)
   for (const v of vehicles) {
     const d = v.pos.distanceTo(c); if (d > 9) continue;
@@ -1142,7 +1144,7 @@ function fireShot(v, mine) {
   _a.set(0.2, 0.05, 0.05); v.mesh.tPitch.localToWorld(_a);
   _b.set(1.5 + Math.random(), 2 + Math.random(), (Math.random() - 0.5)); _b.applyQuaternion(_wq).add(v.vel);
   spawnCasing(_a, _b);
-  sndShot(mine ? 1 : proxVol(_mz) * 0.9);
+  if (mine) sndShot(1); else sndShot(0.9, _mz.clone());
   if (mine) shake = Math.min(0.5, shake + 0.06);
 }
 function updateGuns(dt) {
@@ -1872,15 +1874,40 @@ function updateLabels() {
     if (vis) { el.style.left = ((_a.x + 1) / 2 * innerWidth) + 'px'; el.style.top = ((1 - _a.y) / 2 * innerHeight) + 'px'; if (el.textContent !== rp.name) el.textContent = rp.name; el.style.borderColor = rp.color; }
   }
 }
+const VOICES = new Map(), _ad = new V3(), _au = new V3();
+function vehVoice(v) {
+  let vc = VOICES.get(v.id); if (vc || !AC) return vc;
+  const pan = mkPanner(5, 1.05);
+  const o1 = AC.createOscillator(), o2 = AC.createOscillator(), f = AC.createBiquadFilter(), g = AC.createGain();
+  o1.type = 'sawtooth'; o2.type = 'square'; f.type = 'lowpass'; f.frequency.value = 500; g.gain.value = 0;
+  o1.connect(f); o2.connect(f); f.connect(g); g.connect(pan); o1.start(); o2.start();
+  const sk = AC.createBufferSource(), sf = AC.createBiquadFilter(), sg = AC.createGain(); sk.buffer = noiseBuf; sk.loop = true;
+  sf.type = 'bandpass'; sf.frequency.value = 1100; sf.Q.value = 1.1; sg.gain.value = 0; sk.connect(sf); sf.connect(sg); sg.connect(pan); sk.start();
+  const w = AC.createOscillator(), wg = AC.createGain(); w.type = 'triangle'; wg.gain.value = 0; w.connect(wg); wg.connect(pan); w.start();
+  vc = { pan, o1, o2, f, g, sg, w, wg }; VOICES.set(v.id, vc); return vc;
+}
 function updateAudio() {
-  if (!AC || !eng) return;
-  const v = myVeh(), t = AC.currentTime;
-  if (v && !muted) {
-    const spd = Math.abs(v.vel.dot(_fw.set(0, 0, 1).applyQuaternion(v.q))), gear = spd / 9, rpm = 0.25 + (gear % 1) * 0.6 + Math.min(gear, 3) * 0.05 + Math.abs(v.ctrl.th || 0) * 0.15;
-    eng.o1.frequency.setTargetAtTime(38 + rpm * 85, t, 0.05); eng.o2.frequency.setTargetAtTime(19 + rpm * 43, t, 0.05); eng.f.frequency.setTargetAtTime(300 + rpm * 900, t, 0.05);
-    eng.g.gain.setTargetAtTime(0.06 + Math.abs(v.ctrl.th || 0) * 0.05, t, 0.1);
-    whine.w.frequency.setTargetAtTime(200 + v.spin * 900, t, 0.05); whine.wg.gain.setTargetAtTime(v.spin > 0.02 ? 0.025 * v.spin : 0, t, 0.08);
-  } else { eng.g.gain.setTargetAtTime(0, t, 0.15); whine.wg.gain.setTargetAtTime(0, t, 0.1); }
+  if (!AC) return;
+  const t = AC.currentTime, L = AC.listener;
+  camera.getWorldDirection(_ad); _au.set(0, 1, 0).applyQuaternion(camera.quaternion);
+  if (L.positionX) {
+    L.positionX.setTargetAtTime(camera.position.x, t, 0.02); L.positionY.setTargetAtTime(camera.position.y, t, 0.02); L.positionZ.setTargetAtTime(camera.position.z, t, 0.02);
+    L.forwardX.setTargetAtTime(_ad.x, t, 0.02); L.forwardY.setTargetAtTime(_ad.y, t, 0.02); L.forwardZ.setTargetAtTime(_ad.z, t, 0.02);
+    L.upX.setTargetAtTime(_au.x, t, 0.02); L.upY.setTargetAtTime(_au.y, t, 0.02); L.upZ.setTargetAtTime(_au.z, t, 0.02);
+  } else { L.setPosition(camera.position.x, camera.position.y, camera.position.z); L.setOrientation(_ad.x, _ad.y, _ad.z, _au.x, _au.y, _au.z); }
+  const mine = myVeh();
+  for (const v of vehicles) {
+    const vc = vehVoice(v); if (!vc) continue;
+    if (vc.pan.positionX) { vc.pan.positionX.setTargetAtTime(v.rpos.x, t, 0.03); vc.pan.positionY.setTargetAtTime(v.rpos.y, t, 0.03); vc.pan.positionZ.setTargetAtTime(v.rpos.z, t, 0.03); } else vc.pan.setPosition(v.rpos.x, v.rpos.y, v.rpos.z);
+    const spd = Math.abs(v.vel.dot(_fw.set(0, 0, 1).applyQuaternion(v.q))), th = Math.abs(v.ctrl.th || 0), driven = !!seatOcc(v.id, 'd');
+    const running = driven || spd > 1.2, boost = v === mine ? 1.9 : 1.4, P = v.T.pitch;
+    const gear = spd / (v.T.vmax / 4), rpm = 0.25 + (gear % 1) * 0.6 + Math.min(gear, 3) * 0.05 + th * 0.15;
+    vc.o1.frequency.setTargetAtTime((38 + rpm * 85) * P, t, 0.05); vc.o2.frequency.setTargetAtTime((19 + rpm * 43) * P, t, 0.05); vc.f.frequency.setTargetAtTime((300 + rpm * 900) * P, t, 0.05);
+    vc.g.gain.setTargetAtTime(running ? (0.05 + th * 0.05) * boost : 0, t, 0.12);
+    let slip = 0; if (v.contacts > 0 && spd > 2) for (let i = 0; i < 4; i++) if (v.wOff[i] < v.T.L - 0.01) slip = Math.max(slip, v.wSlip[i]);
+    vc.sg.gain.setTargetAtTime(clamp((slip - 3) / 9, 0, 1) * 0.16 * (v === mine ? 1.2 : 1.6), t, 0.06);
+    if (v.T.gun) { vc.w.frequency.setTargetAtTime(200 + v.spin * 900, t, 0.05); vc.wg.gain.setTargetAtTime(v.spin > 0.02 ? 0.03 * v.spin * (v === mine ? 1 : 1.6) : 0, t, 0.08); }
+  }
 }
 
 /* ================= loop ================= */
@@ -1915,7 +1942,7 @@ function step(dt, now, raw) {
   if (started) { updateHud(); updateLabels(); updateAudio(); publish(false); }
   secT += dt; if (secT > 0.5) { secT = 0; checkSeat(); adoptOrphans(now); }
 }
-window.__ratel = { NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H };
+window.__ratel = { audio: () => ({ state: AC && AC.state, voices: [...VOICES].map(([id, vc]) => ({ id, engine: +vc.g.gain.value.toFixed(3), skid: +vc.sg.gain.value.toFixed(3), whine: +vc.wg.gain.value.toFixed(3) })) }), NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H };
 
 /* ================= start ================= */
 const sw = $('sw');
