@@ -1,0 +1,26 @@
+# Ratel R4
+
+A small multiplayer desert buggy game built with Three.js. Drive an armed off-road buggy, jump on its rear rotary gun, and knock down pop-up targets and drones with friends.
+
+**Play:** https://kappische.github.io/ratel-r4/
+
+## How to play
+
+- **On foot:** WASD move, Shift sprint, Space jump, E get into the nearest free seat
+- **Driver:** W/S gas and brake, A/D steer, Space handbrake, R flip upright
+- **Gunner:** mouse aim, hold left click to spin up and fire, right click to zoom
+- **Anywhere:** Q swaps seats, E gets out, M mutes
+
+Click the view to capture the mouse; Esc frees it. Keyboard and mouse only.
+
+## Multiplayer
+
+The opening screen is a public lobby listing every running game. Create a game and your browser hosts it; others join from the list, by its five-character code, or through the invite link shown in the top-right corner while you play.
+
+Players connect directly to each other over WebRTC using [PeerJS](https://peerjs.com/). PeerJS's free cloud service only introduces the browsers; game traffic flows between players. There is no game server.
+
+Limits: if the host leaves, that game ends; some strict office or school networks block direct connections; scores are reported by each player's own browser.
+
+## Running it yourself
+
+It is a single `index.html` file with no build step. Serve it from any static host, or open it locally through a simple web server (for example `npx serve .`).
