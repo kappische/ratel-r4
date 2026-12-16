@@ -42,6 +42,9 @@ Touch controls appear automatically (landscape works best; FULL goes fullscreen 
 - **G** switches to fixed quality and cycles through the levels, from 0 (sharpest, with bloom) to 5 (fastest); after level 5 it goes back to auto. Add `?q=0` … `?q=5` to the URL to pin a level.
 - **Draw batching:** rocks, props, cacti, targets and vehicle parts that share a model and material are drawn as one instanced batch. Anything off-screen, and too far away to cast a shadow into view, is skipped. That cut draw calls from about 700 to about 200 per frame.
 - **Terrain tiles:** the ground is split into 16 tiles that share one set of vertex buffers, so tiles behind the camera are skipped. Shadows use cheaper 4-tap filtering.
+- **Input latency:** input is read at the start of the frame it arrives in. Your own car is drawn where it is at that moment (extrapolated past the last 120 Hz physics step, not blended a step behind). The turret mesh takes the new aim before the frame is drawn and before any round is fired.
+- **Low-latency canvas:** on a hardware GPU the game asks Chrome/Edge for a `desynchronized` canvas, which skips the page compositor (about one frame less delay). It is never used with software rendering. If a session with it ever stalls, it switches itself off on the next load. `?lowlat=0` forces it off and `?lowlat=1` forces it on.
+- **GPU queue watch:** a fence is placed after every frame. If the GPU is still busy with the frame from two frames ago, frames are queueing up, which adds delay, so the auto quality steps down even if the frame rate still looks fine. The F3 readout shows this as `gpu-queue`.
 
 ## Multiplayer
 

@@ -283,7 +283,23 @@ function groundNormal(x, z, out) { const e = 0.2; return out.set(H(x - e, z) - H
 
 /* ================= renderer ================= */
 const canvas = $('c');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+// Low-latency canvas (desynchronized) skips the page compositor, but blocks the page whenever a frame is slow.
+// So: hardware GPUs only, never software rendering, and a guard that turns it off if a session with it ever stalled.
+const LOWLAT = (() => {
+  const arg = new URLSearchParams(location.search).get('lowlat');
+  if (arg === '0') return false;
+  if (arg === '1') return true;
+  try { if (localStorage.getItem('ratel-lowlat-guard')) localStorage.setItem('ratel-lowlat-off', '1'); if (localStorage.getItem('ratel-lowlat-off')) return false; } catch (e) { }
+  try {
+    const t = document.createElement('canvas').getContext('webgl2'); if (!t) return false;
+    const ext = t.getExtension('WEBGL_debug_renderer_info'), r = String(t.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : t.RENDERER));
+    const lose = t.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+    return !/swiftshader|llvmpipe|softpipe|lavapipe|software|basic render/i.test(r);
+  } catch (e) { return false; }
+})();
+if (LOWLAT) try { localStorage.setItem('ratel-lowlat-guard', '1'); const ok = () => localStorage.removeItem('ratel-lowlat-guard'); setTimeout(ok, 5000); addEventListener('pagehide', ok); } catch (e) { }
+const glc = (() => { try { return canvas.getContext('webgl2', { alpha: false, depth: true, stencil: false, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance', desynchronized: LOWLAT }); } catch (e) { return null; } })();
+const renderer = new THREE.WebGLRenderer(glc ? { canvas, context: glc, antialias: true, powerPreference: 'high-performance' } : { canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
@@ -1282,6 +1298,7 @@ function vehicleControls(v) {
 let physAcc = 0, inputDirty = false;
 const IDQ = new THREE.Quaternion(), _iv = new V3(), _sp = new V3(), _sq = new THREE.Quaternion(), _iq = new THREE.Quaternion();
 const syncNow = () => net && net.clock ? net.clock() : performance.now();
+const _xq = new THREE.Quaternion(), _xa = new V3();
 function updatePhysics(pdt, dt = pdt) {
   // physics always catches up on real elapsed time (up to 0.25 s), so a driver's buggy never falls behind the shared clock
   physAcc = Math.min(physAcc + pdt, 0.25);
@@ -1309,7 +1326,9 @@ function updatePhysics(pdt, dt = pdt) {
       v.sleepT = still ? v.sleepT + dt : 0; if (v.sleepT > 1.2) { v.sleep = true; v.vel.set(0, 0, 0); v.w.set(0, 0, 0); }
     }
     if (v.sleep) { v.prevPos.copy(v.pos); v.prevQ.copy(v.q); }
-    v.rpos.lerpVectors(v.prevPos, v.pos, a); v.rq.slerpQuaternions(v.prevQ, v.q, a);
+    if (v.sleep) { v.rpos.copy(v.pos); v.rq.copy(v.q); }
+    else if (v.mode === 'remote') { v.rpos.lerpVectors(v.prevPos, v.pos, a); v.rq.slerpQuaternions(v.prevQ, v.q, a); } // netcode already predicts these to the present
+    else { const r = physAcc; v.rpos.copy(v.pos).addScaledVector(v.vel, r); const wl = v.w.length(); if (wl > 1e-6) { _xq.setFromAxisAngle(_xa.copy(v.w).multiplyScalar(1 / wl), wl * r); v.rq.multiplyQuaternions(_xq, v.q); } else v.rq.copy(v.q); }
     const W = 13, h = Math.min(dt, 0.05);
     v.errV.addScaledVector(v.errP, -W * W * h).multiplyScalar(1 / (1 + 2 * W * h)); v.errP.addScaledVector(v.errV, h);
     v.errQ.slerp(IDQ, 1 - k);
@@ -1392,6 +1411,7 @@ function fireShot(v, mine) {
   if (mine) shake = Math.min(0.5, shake + 0.06);
 }
 // 9 rounds/s from a standstill, 15 rounds/s once the barrels are fully spun up
+function applyTurret(v) { v.mesh.tYaw.rotation.y = v.tYaw; v.mesh.tPitch.rotation.x = -v.tPitch; v.mesh.tYaw.updateMatrixWorld(true); }
 const gunInterval = spin => 1 / (9 + 6 * spin);
 function updateGuns(dt) {
   for (const v of vehicles) {
@@ -1406,17 +1426,18 @@ function updateGuns(dt) {
       const t = aimLocal(v, h.p);
       v.tYaw += clamp(angDiff(v.tYaw, t.yaw), -18 * dt, 18 * dt);
       v.tPitch += clamp(clamp(t.pitch, -0.35, 0.95) - v.tPitch, -12 * dt, 12 * dt);
+      applyTurret(v);
       const trig = mouseL || held('KeyF');
       v.spin = trig ? Math.min(1, v.spin + dt * 3.5) : Math.max(0, v.spin - dt * 0.7);
       if (trig && !v.over) { v.fireT -= dt; while (v.fireT <= 0) { v.fireT += gunInterval(v.spin); fireShot(v, true); v.heat += 0.026; if (v.heat >= 1) { v.over = true; toast('Overheated'); } } }
       else v.fireT = 0;
     } else if (occ && occ.gun) {
       const g = occ.gun;
-      v.tYaw += angDiff(v.tYaw, g.y) * Math.min(1, dt * 18); v.tPitch = lerp(v.tPitch, g.p, Math.min(1, dt * 18)); v.spin = g.s;
+      v.tYaw += angDiff(v.tYaw, g.y) * Math.min(1, dt * 18); v.tPitch = lerp(v.tPitch, g.p, Math.min(1, dt * 18)); v.spin = g.s; applyTurret(v);
       if (g.f) { v.rfireT -= dt; while (v.rfireT <= 0) { v.rfireT += gunInterval(v.spin); fireShot(v, false); } } else v.rfireT = 0;
       v.heat = g.h;
     } else {
-      v.tYaw += angDiff(v.tYaw, 0) * Math.min(1, dt * 1.5); v.tPitch = lerp(v.tPitch, 0.05, Math.min(1, dt * 1.5)); v.spin = Math.max(0, v.spin - dt * 0.7);
+      v.tYaw += angDiff(v.tYaw, 0) * Math.min(1, dt * 1.5); v.tPitch = lerp(v.tPitch, 0.05, Math.min(1, dt * 1.5)); v.spin = Math.max(0, v.spin - dt * 0.7); applyTurret(v);
     }
     if (!(occ && occ.gun)) { v.heat = Math.max(0, v.heat - dt * 0.22); if (v.over && v.heat < 0.35) v.over = false; }
   }
@@ -1482,7 +1503,7 @@ function updateCamera(dt, now) {
   } else { v.mesh.tYaw.getWorldPosition(_ct); _ct.y += 2.35; dist = 4.8; fov = mouseR ? 40 : 66; }
   _cpos.copy(_ct).addScaledVector(_cd, -dist);
   const g = H(_cpos.x, _cpos.z) + 0.5; if (_cpos.y < g) _cpos.y = g;
-  if (!camInit || !v || me.seat.k === 'g') camera.position.copy(_cpos); else camera.position.lerp(_cpos, 1 - Math.exp(-20 * dt));
+  if (!camInit || !v || me.seat.k === 'g') camera.position.copy(_cpos); else camera.position.lerp(_cpos, 1 - Math.exp(-45 * dt));
   camInit = true;
   camera.lookAt(_sv.copy(camera.position).add(_cd));
   if (shake > 0.001) { camera.rotation.x += (Math.random() - 0.5) * shake * 0.03; camera.rotation.y += (Math.random() - 0.5) * shake * 0.03; shake *= Math.exp(-dt * 8); }
@@ -2175,7 +2196,7 @@ const QL = [
   { pr: 1, bloom: false, sh: 1536 }, { pr: 0.8, bloom: false, sh: 1024 }, { pr: 0.65, bloom: false, sh: 1024 }
 ];
 const qParam = new URLSearchParams(location.search);
-const Q = { level: -1, auto: !qParam.has('q'), bloom: true, refresh: 0, calib: true, calibT: 0, frames: [], winT: 0, bad: 0, good: 0, upFail: 0, upLockUntil: 0, tryingUp: 0, fps: 0, ms: 0, show: qParam.has('fps') };
+const Q = { backlog: 0, fenceN: 0, level: -1, auto: !qParam.has('q'), bloom: true, refresh: 0, calib: true, calibT: 0, frames: [], winT: 0, bad: 0, good: 0, upFail: 0, upLockUntil: 0, tryingUp: 0, fps: 0, ms: 0, show: qParam.has('fps') };
 function setQuality(l) {
   l = clamp(l, 0, QL.length - 1); if (l === Q.level) return; Q.level = l; const L = QL[l];
   Q.bloom = L.bloom && !!composer;
@@ -2202,14 +2223,26 @@ function perfTick(now) {
   if (now - Q.winT < 1000 || Q.frames.length < 3) return;
   const f = Q.frames.sort((a, b) => a - b), med = f[f.length >> 1], p90 = f[Math.floor(f.length * 0.9)];
   Q.fps = Math.round(1000 / med); Q.ms = med; Q.frames = []; Q.winT = now;
+  const lat = renderer.getContext().getContextAttributes();
   // a faster frame rate than we measured means the display is faster than we thought
   const seen = RATES.find(r => Math.abs(1000 / r - med) < 1000 / r * 0.04); if (seen && seen > Q.refresh) Q.refresh = seen;
   const target = 1000 / Math.min(Q.refresh, 144);
-  if (Q.show) $('fps').textContent = `${Q.fps} fps  ${med.toFixed(1)} ms  Q${Q.level}${Q.auto ? ' auto' : ''}  ${renderer.getPixelRatio().toFixed(2)}x${Q.bloom ? ' bloom' : ''}  ${Q.refresh} Hz`;
+  if (Q.show) $('fps').textContent = `${Q.fps} fps  ${med.toFixed(1)} ms  Q${Q.level}${Q.auto ? ' auto' : ''}  ${renderer.getPixelRatio().toFixed(2)}x${Q.bloom ? ' bloom' : ''}  ${Q.refresh} Hz  gpu-queue ${Math.round((Q.fenceN ? Q.backlog / Q.fenceN : 0) * 100)}%${lat && lat.desynchronized ? '  low-latency' : ''}`;
   if (!Q.auto || !started) return;
-  const missing = med > target * 1.12 || p90 > target * 1.6;
+  const queued = Q.fenceN > 20 && Q.backlog / Q.fenceN > 0.25; Q.lastBacklog = Q.fenceN ? Q.backlog / Q.fenceN : 0; Q.backlog = Q.fenceN = 0;
+  const missing = med > target * 1.12 || p90 > target * 1.6 || queued;
   if (missing) { Q.good = 0; if (++Q.bad >= (Q.tryingUp ? 1 : 2)) { if (Q.tryingUp) { Q.upFail++; Q.upLockUntil = now + 15000 * Q.upFail; } Q.tryingUp = 0; Q.bad = 0; setQuality(Q.level + 1); } }
   else { Q.bad = 0; if (Q.tryingUp && --Q.tryingUp === 0) Q.upFail = 0; if (++Q.good >= 6 && Q.level > 0 && now > Q.upLockUntil) { Q.good = 0; Q.tryingUp = 4; setQuality(Q.level - 1); } }
+}
+const FENCES = [null, null, null]; let fenceI = 0;
+function gpuBacklogCheck() {
+  const gl = renderer.getContext(), f = FENCES[(fenceI + 1) % 3]; // issued two frames ago
+  if (!f || !gl.getSyncParameter) return;
+  Q.fenceN++; if (gl.getSyncParameter(f, gl.SYNC_STATUS) !== gl.SIGNALED) Q.backlog++;
+}
+function gpuFence() {
+  const gl = renderer.getContext(); if (!gl.fenceSync) return;
+  fenceI = (fenceI + 1) % 3; if (FENCES[fenceI]) gl.deleteSync(FENCES[fenceI]); FENCES[fenceI] = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
 }
 function toggleFps() { Q.show = !Q.show; $('fps').style.display = Q.show ? 'block' : 'none'; }
 let last = performance.now(), secT = 0;
@@ -2219,7 +2252,9 @@ function frame(now) {
   step(dt, now, raw);
   if (window.__NORENDER) return;
   scene.updateMatrixWorld(); camera.updateMatrixWorld(); syncPools(camera, sun.target.position);
+  gpuBacklogCheck();
   if (composer && Q.bloom) composer.render(); else renderer.render(scene, camera);
+  gpuFence();
   perfTick(now);
 }
 function step(dt, now, raw) {
