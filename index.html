@@ -1216,7 +1216,7 @@ function lobbyPresence() { if (room) room.presence({ n: me.name, c: me.color, g:
 const P2P_OK = typeof window.Peer === 'function';
 // Optional: for a dedicated relay quota, paste your own free Metered Open Relay credentials URL here,
 // e.g. 'https://yourapp.metered.live/api/v1/turn/credentials?apiKey=YOUR_KEY'
-const METERED_TURN_URL = '';
+const METERED_TURN_URL = 'https://ratel.metered.live/api/v1/turn/credentials?apiKey=dc16df8053379ba1ec60749f5cedce76e0a4';
 // Or paste fixed relay logins from the Metered dashboard ('Show ICE Servers Array'), e.g. [{ urls: 'turn:standard.relay.metered.ca:80', username: '...', credential: '...' }]
 const METERED_ICE = [{ urls: ['turn:standard.relay.metered.ca:80', 'turn:standard.relay.metered.ca:80?transport=tcp', 'turns:standard.relay.metered.ca:443?transport=tcp'], username: '080f8c9d38ad65c93197a70d', credential: 'F6OHqSTERmnq8haA' }];
 let meteredState = METERED_TURN_URL ? 'pending' : 'none';
