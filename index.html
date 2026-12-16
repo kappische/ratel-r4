@@ -71,6 +71,7 @@ button:focus-visible,.sw button:focus-visible{outline:3px solid #fff;outline-off
     <div id="lobby"><p class="empty">Connecting to the lobby…</p></div>
     <form id="codeform" class="coderow"><input id="codein" maxlength="5" placeholder="Have a code? e.g. K7MQ2" autocomplete="off" aria-label="Game code"><button type="submit">Join code</button></form>
     <p class="small" id="lobbymsg"></p>
+    <p class="small" id="netinfo"></p>
   </div>
   <div class="btns"><button id="create" hidden disabled>Create game</button><button id="go" class="alt" disabled>Loading 3D engine…</button></div>
   <div class="keys">
@@ -1213,15 +1214,37 @@ function lobbyPresence() { if (room) room.presence({ n: me.name, c: me.color, g:
 
 /* ---- peer-to-peer transport (PeerJS): star rooms with a relaying host ---- */
 const P2P_OK = typeof window.Peer === 'function';
-const PEER_OPTS = window.__PEER_OPTS || { debug: 0, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, { urls: 'stun:global.stun.twilio.com:3478' }] } };
+// Optional: for a dedicated relay quota, paste your own free Metered Open Relay credentials URL here,
+// e.g. 'https://yourapp.metered.live/api/v1/turn/credentials?apiKey=YOUR_KEY'
+const METERED_TURN_URL = '';
+const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+async function staticTurn() {
+  // Open Relay's public shared-secret TURN (TURN REST scheme): username = expiry:name, password = base64(HMAC-SHA1(secret, username))
+  const user = (Math.floor(Date.now() / 1000) + 2 * 24 * 3600) + ':ratel' + rid(6), enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode('openrelayprojectsecret'), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(user)));
+  const h = 'staticauth.openrelay.metered.ca';
+  return [{ urls: ['turn:' + h + ':80', 'turn:' + h + ':443?transport=tcp', 'turns:' + h + ':443?transport=tcp'], username: user, credential: btoa(String.fromCharCode(...sig)) }];
+}
+let PEER_OPTS = null;
+async function peerOpts() {
+  if (window.__PEER_OPTS) return window.__PEER_OPTS;
+  if (PEER_OPTS) return PEER_OPTS;
+  const ice = STUN.slice();
+  if (METERED_TURN_URL) { try { const r = await fetch(METERED_TURN_URL); const j = await r.json(); if (Array.isArray(j)) ice.push(...j.filter(x => x && x.urls && String(x.urls).includes('turn'))); } catch (e) { } }
+  try { ice.push(...await staticTurn()); } catch (e) { }
+  PEER_OPTS = { debug: 0, config: { iceServers: ice, iceCandidatePoolSize: 1 } };
+  return PEER_OPTS;
+}
 const PFX = 'ratelr4-desert-', LOBBY_ID = PFX + 'lobby-v1';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rid = n => { const a = 'abcdefghjkmnpqrstuvwxyz23456789'; let s = ''; for (let i = 0; i < n; i++) s += a[Math.floor(Math.random() * a.length)]; return s; };
 let mainPeer = null, lobbyState = P2P_OK ? 'connecting' : 'nolib';
-function newPeer(id) {
+async function newPeer(id) {
+  const opts = await peerOpts();
   return new Promise((res, rej) => {
-    let p; try { p = new window.Peer(id, PEER_OPTS); } catch (e) { rej('fail'); return; }
-    const t = setTimeout(() => { off(); try { p.destroy(); } catch (e) { } rej('timeout'); }, 12000);
+    let p; try { p = new window.Peer(id, opts); } catch (e) { rej('fail'); return; }
+    const t = setTimeout(() => { off(); try { p.destroy(); } catch (e) { } rej('timeout'); }, 15000);
     const onOpen = () => { off(); res(p); };
     const onErr = e => { off(); try { p.destroy(); } catch (x) { } rej(e && e.type === 'unavailable-id' ? 'taken' : 'fail'); };
     const off = () => { clearTimeout(t); p.off('open', onOpen); p.off('error', onErr); };
@@ -1278,7 +1301,7 @@ function guestRoom(hostId) {
   return new Promise((res, rej) => {
     const core = roomCore(mainPeer.id); let c, opened = false, last = Date.now(), beat = 0;
     try { c = mainPeer.connect(hostId, { serialization: 'json', reliable: true }); } catch (e) { rej('fail'); return; }
-    const t = setTimeout(() => { done(); try { c.close(); } catch (e) { } rej('timeout'); }, 12000);
+    const t = setTimeout(() => { done(); try { c.close(); } catch (e) { } rej('timeout'); }, 22000);
     const onPErr = e => { if (!opened && e && e.type === 'peer-unavailable' && String(e.message || '').includes(hostId)) { done(); rej('notfound'); } };
     const done = () => { clearTimeout(t); mainPeer.off('error', onPErr); };
     mainPeer.on('error', onPErr);
@@ -1286,7 +1309,19 @@ function guestRoom(hostId) {
     c.on('open', () => {
       opened = true; done(); last = Date.now();
       beat = setInterval(() => { if (core.dead) return clearInterval(beat); if (c.open) { try { c.send({ t: 'h' }); } catch (e) { } } if (Date.now() - last > 10000) { try { c.close(); } catch (e) { } lost(); } }, 2000);
+      let route = '';
+      setTimeout(async () => {
+        try {
+          const st = await c.peerConnection.getStats(); let pair = null;
+          st.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = st.get(r.selectedCandidatePairId); });
+          if (!pair) st.forEach(r => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r; });
+          const lc = pair && st.get(pair.localCandidateId), rc = pair && st.get(pair.remoteCandidateId);
+          route = pair ? ((lc && lc.candidateType === 'relay') || (rc && rc.candidateType === 'relay') ? 'relay' : 'direct') : '';
+          setStatus();
+        } catch (e) { }
+      }, 2000);
       res({
+        get route() { return route; },
         host: false,
         presence(patch) { if (core.dead) return Promise.reject({ code: 'invalid_argument' }); const d = core.setMine(patch); if (c.open) { try { c.send({ t: 'p', d }); } catch (e) { } } return Promise.resolve(); },
         onPeers: core.onPeers, peers: core.peers, connected: () => !core.dead,
@@ -1302,6 +1337,31 @@ function guestRoom(hostId) {
     });
     c.on('close', lost); c.on('error', lost);
   });
+}
+let netInfo = 'Checking your network…';
+async function netCheck() {
+  const out = { host: false, srflx: false, relay: false, sym: false };
+  try {
+    const opts = await peerOpts();
+    const pc = new RTCPeerConnection({ iceServers: opts.config.iceServers }), ports = {};
+    pc.createDataChannel('check');
+    pc.onicecandidate = e => {
+      const c = e.candidate; if (!c) return;
+      const t = c.type || ((/ typ (\w+)/.exec(c.candidate) || [])[1]);
+      if (t === 'host') out.host = true;
+      if (t === 'relay') out.relay = true;
+      if (t === 'srflx') { out.srflx = true; const k = c.relatedPort; if (k != null) { (ports[k] = ports[k] || new Set()).add(c.port); if (ports[k].size > 1) out.sym = true; } }
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    await sleep(7000); pc.close();
+  } catch (e) { }
+  netInfo = !out.srflx && !out.relay ? 'Your network seems to block game connections (a firewall or VPN may be in the way).'
+    : out.relay && out.sym ? 'Strict network detected: games will connect through the relay server.'
+    : out.relay ? 'Network check: direct connections work, relay available as backup.'
+    : out.sym ? 'Strict network and the relay is unreachable: you may only be able to join players on open networks.'
+    : 'Network check: direct connections work, but the relay is unreachable.';
+  if (!started) renderLobby();
+  return out;
 }
 async function ensureMainPeer() {
   if (mainPeer && !mainPeer.destroyed) return true;
@@ -1349,6 +1409,7 @@ function leaveGame(msg) {
 }
 function renderLobby() {
   const box = $('lobby'), create = $('create'), go = $('go');
+  $('netinfo').textContent = P2P_OK ? netInfo : '';
   if (!room) {
     const inv = hashCode(); if (inv) gamesSeen.set(inv, { code: inv, title: 'Game ' + inv.toUpperCase(), players: [] });
     box.innerHTML = (inv && lobbyState !== 'nolib' ? `<div class="game inv"><div><b>Game ${esc(inv.toUpperCase())}</b><span>The game in your link.</span></div><button type="button" data-j="${esc(inv)}">Join</button></div>` : '') + '<p class="empty">' + (lobbyState === 'nolib' ? 'Multiplayer could not load here (the PeerJS script was blocked). You can still practise solo.' : lobbyState === 'offline' ? 'Could not reach the matchmaking server. You can still practise solo, or join with a code.' : 'Connecting to the public lobby…') + '</p>';
@@ -1369,12 +1430,15 @@ function renderLobby() {
   const idle = [...lobbyPeers.values()].filter(p => !p.g).length;
   $('lobbycount').textContent = idle ? idle + (idle === 1 ? ' other person' : ' other people') + ' in the lobby' : '';
 }
+let netChecked = false;
 async function connectLobby() {
   if (!P2P_OK) { renderLobby(); return; }
+  if (!netChecked) { netChecked = true; netCheck(); }
   if (!(await ensureMainPeer())) { lobbyState = 'offline'; renderLobby(); setTimeout(connectLobby, 8000); return; }
   lobbyState = 'connecting'; renderLobby();
   let r = null;
-  for (let tries = 0; !r && tries < 12; tries++) {
+  for (let tries = 0; !r && tries < 8; tries++) {
+    if (tries === 2 && !started) $('lobbymsg').textContent = 'Still reaching the lobby. You can create a game or join by code meanwhile.';
     try { r = await guestRoom(LOBBY_ID); }
     catch (e) {
       if (e === 'notfound') { try { r = await hostRoom(LOBBY_ID); } catch (e2) { await sleep(300 + Math.random() * 1200); } }
@@ -1383,6 +1447,7 @@ async function connectLobby() {
   }
   if (!r) { lobbyState = 'offline'; renderLobby(); setTimeout(connectLobby, 6000); return; }
   room = r;
+  if (!started && /^Still reaching/.test($('lobbymsg').textContent)) $('lobbymsg').textContent = '';
   r.onPeers(ch => {
     lobbyPeers.clear();
     for (const p of ch.peers) {
@@ -1400,7 +1465,7 @@ async function connectLobby() {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function setStatus() {
   const n = remotes.size;
-  $('status').textContent = !net ? 'Solo practice' : netTitle + (net.host ? ' (you host)' : '') + ', ' + (n ? (n + 1) + ' players' : 'waiting for others');
+  $('status').textContent = !net ? 'Solo practice' : netTitle + (net.host ? ' (you host)' : net.route === 'relay' ? ' (via relay)' : net.route === 'direct' ? ' (direct)' : '') + ', ' + (n ? (n + 1) + ' players' : 'waiting for others');
   $('leave').textContent = net ? 'Leave game' : 'Back to lobby';
 }
 function renderRoster() {

@@ -17,9 +17,11 @@ Click the view to capture the mouse; Esc frees it. Keyboard and mouse only.
 
 The opening screen is a public lobby listing every running game. Create a game and your browser hosts it; others join from the list, by its five-character code, or through the invite link shown in the top-right corner while you play.
 
-Players connect directly to each other over WebRTC using [PeerJS](https://peerjs.com/). PeerJS's free cloud service only introduces the browsers; game traffic flows between players. There is no game server.
+Players connect over WebRTC using [PeerJS](https://peerjs.com/). PeerJS's free cloud service only introduces the browsers. Each browser first tries a direct connection (NAT punch-through via STUN); when a router or mobile network blocks that, traffic goes through the free public [Open Relay](https://www.metered.ca/tools/openrelay/) TURN server instead. The lobby shows a quick network check, and in a game the top-left status says whether you are connected directly or via the relay.
 
-Limits: if the host leaves, that game ends; some strict office or school networks block direct connections; scores are reported by each player's own browser.
+For a dedicated relay quota, sign up for a free Metered Open Relay account and paste your credentials URL into `METERED_TURN_URL` near the networking code in `index.html`.
+
+Limits: if the host leaves, that game ends; networks that block all WebRTC traffic (some offices, schools and VPNs) still cannot connect; scores are reported by each player's own browser.
 
 ## Models
 
