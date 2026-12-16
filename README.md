@@ -21,6 +21,10 @@ Players connect directly to each other over WebRTC using [PeerJS](https://peerjs
 
 Limits: if the host leaves, that game ends; some strict office or school networks block direct connections; scores are reported by each player's own browser.
 
+## Models
+
+Every 3D model (the buggy, wheels, rotary gun, drivers, rocks, cacti, props, targets and drone) is built from scratch by a Blender Python script, `tools/make_assets.py`, which exports `models/assets.glb`. To rebuild them: `pip install bpy` then `python3 tools/make_assets.py models/assets.glb`. If the model file is missing, the game falls back to simple built-in shapes.
+
 ## Running it yourself
 
-It is a single `index.html` file with no build step. Serve it from any static host, or open it locally through a simple web server (for example `npx serve .`).
+It is a single `index.html` plus `models/assets.glb`, with no build step. Serve it from any static host, or open it locally through a simple web server (for example `npx serve .`).
