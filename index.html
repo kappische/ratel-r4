@@ -325,13 +325,41 @@ for (let i = 0; i < 52; i++) {
   else { const m = add(scene, new THREE.DodecahedronGeometry(1, 0), MT.rock, x, H(x, z) - rad * 0.2, z, rr(0, PI), rr(0, PI), rr(0, PI)); m.scale.set(rad, rad * rr(0.6, 0.85), rad * rr(0.8, 1.1)); }
   SOLIDS.push({ c: new V3(x, H(x, z) + rad * 0.25, z), r: rad * 0.88, kind: 'rock' });
 }
+// Destructible props: drums explode, crates splinter, cacti snap. Ids are deterministic (seeded order) so every player agrees.
+const PROPS = [];
+const PROP_KIND = { drum: { hp: 3, ram: 3.5, respawn: 25000 }, crate: { hp: 5, ram: 3.0, respawn: 25000 }, cactus: { hp: Infinity, ram: 7.0, respawn: 35000 } };
+function makeProp(kind, x, z, rot, opt = {}) {
+  const y = H(x, z), obj = new THREE.Group(); obj.position.set(x, y, z); obj.rotation.y = rot; scene.add(obj);
+  let solid;
+  if (kind === 'drum') {
+    const a = asset(opt.blue ? 'PropDrum2' : 'PropDrum');
+    if (a) obj.add(a); else { add(obj, CY(0.36, 0.36, 0.95, 14), mkMat(opt.blue ? '#2f5f7a' : '#b2392a', { roughness: 0.5, metalness: 0.4 }), 0, 0.47, 0); }
+    solid = { c: new V3(x, y + 0.45, z), r: 0.52 };
+  } else if (kind === 'crate') {
+    const a = asset('PropCrate'); if (a) obj.add(a); else add(obj, BX(1.1, 1.1, 1.1), MT.wood, 0, 0.55, 0);
+    if (opt.stack) { const t = asset('PropCrate') || add(new THREE.Group(), BX(1.1, 1.1, 1.1), MT.wood, 0, 0.55, 0); t.scale.setScalar(0.72); t.position.set(0, 1.1, 0); t.rotation.y = 0.5; obj.add(t); }
+    solid = opt.stack ? { c: new V3(x, y + 0.7, z), r: 0.85 } : { c: new V3(x, y + 0.55, z), r: 0.72 };
+  } else {
+    const a = asset(opt.big ? 'Cactus1' : 'Cactus2'); if (a) { a.scale.setScalar(opt.sc); a.position.y = -0.05; obj.add(a); }
+    solid = { c: new V3(x, y + 0.9 * opt.sc, z), r: 0.38 * opt.sc };
+  }
+  const pr = { id: PROPS.length, kind, obj, solid, hp: PROP_KIND[kind].hp, alive: true, respawnAt: 0, blue: !!opt.blue };
+  solid.kind = 'prop'; solid.prop = pr; SOLIDS.push(solid); PROPS.push(pr);
+  return pr;
+}
 [-0.45, 0, 0.45, PI - 0.45, PI, PI + 0.45, 0.22, PI + 0.22].forEach((a, i) => {
-  const d = 17.5 + (i % 2) * 1.2, x = Math.cos(a) * d, z = Math.sin(a) * d, y = H(x, z);
-  const pr = asset(i % 3 === 2 ? 'PropCrate' : i % 2 ? 'PropDrum' : 'PropDrum2');
-  if (pr) { pr.position.set(x, y, z); pr.rotation.y = a + i; scene.add(pr); if (i % 3 === 2) { const top = asset('PropCrate'); top.scale.setScalar(0.72); top.position.set(x, y + 1.1, z); top.rotation.y = a + 0.5; scene.add(top); SOLIDS.push({ c: new V3(x, y + 0.7, z), r: 0.85, kind: 'rock' }); } else SOLIDS.push({ c: new V3(x, y + 0.45, z), r: 0.52, kind: 'rock' }); return; }
-  if (i % 3 === 2) { add(scene, BX(1.1, 1.1, 1.1), MT.wood, x, y + 0.55, z, 0, a, 0); add(scene, BX(0.8, 0.8, 0.8), MT.wood, x, y + 1.5, z, 0, a + 0.4, 0); SOLIDS.push({ c: new V3(x, y + 0.7, z), r: 0.85, kind: 'rock' }); }
-  else { const bm = mkMat(i % 2 ? '#b2392a' : '#2f5f7a', { roughness: 0.5, metalness: 0.4 }); add(scene, CY(0.36, 0.36, 0.95, 14), bm, x, y + 0.47, z); add(scene, CY(0.37, 0.37, 0.05, 14), MT.tube, x, y + 0.3, z); add(scene, CY(0.37, 0.37, 0.05, 14), MT.tube, x, y + 0.66, z); SOLIDS.push({ c: new V3(x, y + 0.45, z), r: 0.52, kind: 'rock' }); }
+  const d = 17.5 + (i % 2) * 1.2, x = Math.cos(a) * d, z = Math.sin(a) * d;
+  if (i % 3 === 2) makeProp('crate', x, z, a, { stack: true }); else makeProp('drum', x, z, a + i, { blue: i % 2 === 0 });
 });
+for (let c = 0; c < 16; c++) {
+  let x, z, t = 0;
+  do { const a = rr(0, 2 * PI), d = rr(26, 160); x = Math.cos(a) * d; z = Math.sin(a) * d; t++; } while ((nearRamp(x, z, 7) || SOLIDS.some(q => Math.hypot(q.c.x - x, q.c.z - z) < q.r + 5)) && t < 40);
+  const n = 2 + Math.floor(R() * 3), base = rr(0, 2 * PI);
+  for (let k = 0; k < n; k++) {
+    const px = x + Math.cos(base + k * 2.1) * (k ? 1.3 + R() * 0.4 : 0), pz = z + Math.sin(base + k * 2.1) * (k ? 1.3 + R() * 0.4 : 0);
+    if (R() < 0.68) makeProp('drum', px, pz, rr(0, 6), { blue: R() < 0.3 }); else makeProp('crate', px, pz, rr(0, 6), { stack: R() < 0.25 });
+  }
+}
 {
   const bush = asset('Bush'); let bushMesh = null; if (bush) bush.traverse(o => { if (o.isMesh && !bushMesh) bushMesh = o; });
   const n = 300, geo = bushMesh ? bushMesh.geometry : new THREE.IcosahedronGeometry(0.7, 0), m = bushMesh ? bushMesh.material : new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true });
@@ -347,9 +375,8 @@ for (let i = 0; i < 52; i++) {
   if (ASSETS) for (let i = 0; i < 46; i++) {
     let x, z, t = 0;
     do { const a = rr(0, 2 * PI), d = rr(28, 175); x = Math.cos(a) * d; z = Math.sin(a) * d; t++; } while ((nearRamp(x, z, 6) || SOLIDS.some(q => Math.hypot(q.c.x - x, q.c.z - z) < q.r + 2.5)) && t < 30);
-    const big = R() < 0.55, cac = asset(big ? 'Cactus1' : 'Cactus2'), sc = rr(0.8, 1.25), y = H(x, z);
-    cac.position.set(x, y - 0.05, z); cac.rotation.y = rr(0, 2 * PI); cac.scale.setScalar(sc); scene.add(cac);
-    SOLIDS.push({ c: new V3(x, y + 0.9 * sc, z), r: 0.38 * sc, kind: 'rock' });
+    const big = R() < 0.55, sc = rr(0.8, 1.25);
+    makeProp('cactus', x, z, rr(0, 2 * PI), { big, sc });
   }
 }
 
@@ -414,6 +441,7 @@ function buildPerson(color) {
 function posePerson(p, mode, ph, amt) {
   if (mode === 'walk') { const s = Math.sin(ph) * 0.75 * amt; p.lL.rotation.x = s; p.lR.rotation.x = -s; p.aL.rotation.x = -s * 0.8; p.aR.rotation.x = s * 0.8; p.g.position.y = Math.abs(Math.cos(ph)) * 0.05 * amt; }
   else if (mode === 'sit') { p.lL.rotation.x = p.lR.rotation.x = -1.45; p.aL.rotation.x = p.aR.rotation.x = -1.05; p.g.position.y = 0; }
+  else if (mode === 'ride') { p.lL.rotation.x = p.lR.rotation.x = -1.45; p.aL.rotation.x = p.aR.rotation.x = -0.35; p.g.position.y = 0; }
   else if (mode === 'gun') { p.lL.rotation.x = 0.15; p.lR.rotation.x = -0.2; p.aL.rotation.x = p.aR.rotation.x = -1.35; p.g.position.y = 0; }
   else if (mode === 'air') { p.lL.rotation.x = -0.5; p.lR.rotation.x = 0.3; p.aL.rotation.x = p.aR.rotation.x = -2.4; }
 }
@@ -424,8 +452,20 @@ const MOUNTS = [[1.05, -0.12, 1.45], [-1.05, -0.12, 1.45], [1.05, -0.12, -1.45],
 const IDIAG = new V3(1 / 2500, 1 / 2700, 1 / 1150);
 const HULL = [[0.9, -0.36, 2.05], [-0.9, -0.36, 2.05], [0.9, -0.36, -2.05], [-0.9, -0.36, -2.05], [0.95, 0.55, 1.9], [-0.95, 0.55, 1.9], [0.95, 0.5, -2.05], [-0.95, 0.5, -2.05],
   [1.0, 0.1, 0], [-1.0, 0.1, 0], [0.8, 1.42, 0.5], [-0.8, 1.42, 0.5], [0.78, 1.45, -0.45], [-0.78, 1.45, -0.45], [0, 1.55, -1.25], [0, 0, 2.15], [0, 0, -2.15]].map(a => new V3(...a));
-const PAINTS = ['#e0672a', '#2f7396', '#9a2f3b', '#e3b43a'];
+const PAINTS = ['#e0672a', '#2f7396', '#9a2f3b', '#e3b43a', '#8ec9ea'];
 const TURRET_PIVOT = new V3(0, 1.31, -1.25);
+const CMOUNTS = [[0.8, 0.0, 1.25], [-0.8, 0.0, 1.25], [0.8, 0.0, -1.25], [-0.8, 0.0, -1.25]].map(a => new V3(...a));
+const CHULL = [[0.8, -0.31, 1.95], [-0.8, -0.31, 1.95], [0.8, -0.3, -1.95], [-0.8, -0.3, -1.95], [0, -0.16, 2.16], [0.8, 0.1, 1.9], [-0.8, 0.1, 1.9],
+  [0.9, 0.0, 0], [-0.9, 0.0, 0], [0.55, 0.7, -0.3], [-0.55, 0.7, -0.3], [0, 0.72, 0.1], [0.8, 0.2, -2.05], [-0.8, 0.2, -2.05], [0, 0.58, -1.82], [0, -0.1, -2.12]].map(a => new V3(...a));
+const VTYPES = {
+  buggy: { key: 'buggy', name: 'Ratel R4', m: 1150, L: 0.56, r: 0.48, k: 15000, c: 1650, ar: 9000, eng: 14000, vmax: 35, brake: 16000, mu: 1.1, rollH: 0.62, steer: 0.6,
+    mounts: MOUNTS, hull: HULL, idiag: IDIAG, seats: ['d', 'g'], gun: true, camDist: 9.5, camH: 1.5, exhaust: [-0.55, -0.18, -2.25], len: 1.1, rad: 1.2,
+    exit: { d: [2.4, 0, 0.1], g: [-2.4, 0, -1.3] }, label: { d: 2.3, g: 2.9 }, pitch: 1 },
+  coupe: { key: 'coupe', name: 'Vesper GT', rwd: true, m: 1250, L: 0.3, r: 0.345, k: 30000, c: 3200, ar: 20000, eng: 17500, vmax: 52, brake: 22000, mu: 1.35, rollH: 0.3, steer: 0.55,
+    mounts: CMOUNTS, hull: CHULL, idiag: new V3(1 / 3000, 1 / 3300, 1 / 950), seats: ['d', 'p'], gun: false, camDist: 7.2, camH: 1.15, exhaust: [0, -0.2, -2.22], len: 1.15, rad: 1.05,
+    exit: { d: [2.0, 0, 0.1], p: [-2.0, 0, 0.1] }, label: { d: 1.6, p: 1.6 }, pitch: 1.7 }
+};
+const SEAT_NAME = { d: 'driver', g: 'gunner', p: 'passenger' };
 const TIRE_GEO = (() => { const parts = []; const core = CY(0.44, 0.44, 0.42, 18); core.rotateZ(PI / 2); parts.push(core); for (let i = 0; i < 16; i++) { const b = BX(0.17, 0.09, 0.17); b.translate((i % 2 ? 1 : -1) * 0.07, 0.45, 0); b.rotateX(i / 16 * PI * 2); parts.push(b); } return mergeGeos(parts); })();
 const RIM_GEO = (() => { const parts = []; const c = CY(0.27, 0.27, 0.44, 10); c.rotateZ(PI / 2); parts.push(c); for (let i = 0; i < 3; i++) { const b = BX(0.47, 0.07, 0.5); b.rotateX(i * PI / 3); parts.push(b); } return mergeGeos(parts); })();
 const flashTex = canvasTex(64, 64, (x) => { const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,230,1)'); g.addColorStop(0.3, 'rgba(255,200,90,.9)'); g.addColorStop(1, 'rgba(255,120,20,0)'); x.fillStyle = g; x.beginPath(); for (let i = 0; i < 12; i++) { const a = i / 12 * PI * 2, rr2 = i % 2 ? 10 : 32; x.lineTo(32 + Math.cos(a) * rr2, 32 + Math.sin(a) * rr2); } x.fill(); });
@@ -458,7 +498,7 @@ function buildBuggyGLB(paint) {
     const arm = add(root, CY(0.04, 0.04, 1, 8), MT.tube), arm2 = add(root, CY(0.035, 0.035, 1, 8), MT.tube);
     wheels.push({ steer, hub, spin, strut, arm, arm2, sx: Math.sign(m.x), z: m.z });
   });
-  return { root, tYaw, tPitch, barrels, bMat, muzzle, flash, gunSpot, seatD, ant, wheels, tail };
+  return { root, tYaw, tPitch, barrels, bMat, muzzle, flash, gunSpot, seatD, seats: { d: seatD, g: gunSpot }, ant, wheels, tail };
 }
 function buildBuggy(paint) {
   if (ASSETS) return buildBuggyGLB(paint);
@@ -529,14 +569,34 @@ function buildBuggy(paint) {
     const strut = add(root, CY(0.075, 0.075, 1, 8), MT.spring); const arm = add(root, CY(0.04, 0.04, 1, 6), MT.tube); const arm2 = add(root, CY(0.035, 0.035, 1, 6), MT.tube);
     wheels.push({ steer, hub, spin, strut, arm, arm2, sx, z: m.z });
   });
-  return { root, tYaw, tPitch, barrels, bMat, muzzle, flash, gunSpot, seatD, ant, wheels, tail };
+  return { root, tYaw, tPitch, barrels, bMat, muzzle, flash, gunSpot, seatD, seats: { d: seatD, g: gunSpot }, ant, wheels, tail };
 }
 
+function buildCoupe(paint) {
+  const root = new THREE.Group(), P = new THREE.MeshStandardMaterial({ color: paint, roughness: 0.3, metalness: 0.4 });
+  const tail = new THREE.MeshStandardMaterial({ color: '#5a0d0d', emissive: '#ff2a1a', emissiveIntensity: 0.4 });
+  const body = asset('CoupeBody');
+  if (body) root.add(recolor(recolor(body, 'CoupePaint', P), 'Tail', tail));
+  else { add(root, BX(1.75, 0.5, 4.2), P, 0, 0.0, 0); add(root, BX(1.3, 0.42, 1.6), mkMat('#18222c', { roughness: 0.1 }), 0, 0.45, -0.25); add(root, BX(1.4, 0.06, 0.06), tail, 0, 0.13, -2.12, 0, 0, 0, false); }
+  const mk = (x) => { const g = new THREE.Group(); g.position.set(x, -0.88, -0.2); g.scale.setScalar(0.8); root.add(g); return g; };
+  const seatD = mk(0.36), seatP = mk(-0.36);
+  const wheels = [];
+  CMOUNTS.forEach(m => {
+    const steer = new THREE.Group(); steer.position.copy(m); root.add(steer);
+    const hub = new THREE.Group(); steer.add(hub); const spin = new THREE.Group(); hub.add(spin);
+    const wh = asset('CoupeWheel');
+    if (wh) { if (m.x < 0) wh.rotation.y = PI; spin.add(wh); }
+    else add(spin, CY(0.345, 0.345, 0.25, 18), MT.tire, 0, 0, 0, 0, 0, PI / 2);
+    wheels.push({ steer, hub, spin, strut: null, sx: Math.sign(m.x), z: m.z });
+  });
+  return { root, seatD, seats: { d: seatD, p: seatP }, wheels, tail, ant: null, tYaw: null };
+}
 /* ================= vehicles ================= */
-const SPAWNS = [[-6.5, 5, 0], [6.5, 5, 0], [-6.5, -5, PI], [6.5, -5, PI]];
-const vehicles = SPAWNS.map(([x, z, yaw], id) => {
-  const mesh = buildBuggy(PAINTS[id]); scene.add(mesh.root);
-  const v = { id, mesh, trk: [0, 0, 0, 0], pos: new V3(x, H(x, z) + 1.1, z), q: new THREE.Quaternion().setFromAxisAngle(_ya, yaw), vel: new V3(), w: new V3(),
+const SPAWNS = [[-6.5, 5, 0], [6.5, 5, 0], [-6.5, -5, PI], [6.5, -5, PI], [0, 12, 0, 'coupe']];
+const vehicles = SPAWNS.map(([x, z, yaw, type], id) => {
+  const T = VTYPES[type || 'buggy'];
+  const mesh = T.key === 'coupe' ? buildCoupe('#8ec9ea') : buildBuggy(PAINTS[id]); scene.add(mesh.root);
+  const v = { id, T, mesh, trk: [0, 0, 0, 0], pos: new V3(x, H(x, z) + 1.1, z), q: new THREE.Quaternion().setFromAxisAngle(_ya, yaw), vel: new V3(), w: new V3(),
     steer: 0, prevX: [0, 0, 0, 0], dist: [0, 0, 0, 0], comp: [0, 0, 0, 0], wOff: [0.3, 0.3, 0.3, 0.3], wVel: [0, 0, 0, 0], wSlip: [0, 0, 0, 0], wAng: [0, 0, 0, 0], contacts: 0,
     mode: 'orphan', myEpoch: null, maxEpoch: 0, net: null, ownerPeer: null, sleep: false, sleepT: 0, ctrl: { th: 0, st: 0, hb: 0 }, braking: false,
     tYaw: 0, tPitch: 0.05, spin: 0, barrel: 0, heat: 0, over: false, fireT: 0, flashT: 0, antX: 0, antZ: 0, antVX: 0, antVZ: 0, prevVel: new V3(), exT: 0,
@@ -549,14 +609,15 @@ const _up = new V3(), _fw = new V3(), _lf = new V3(), _mw = new V3(), _cp = new 
   _F = new V3(), _T = new V3(), _tf = new V3(), _wf = new V3(), _sd = new V3(), _ap = new V3(), _ri = new V3(), _ti = new V3(), _rn = new V3(), _rn2 = new V3(),
   _J = new V3(), _tg = new V3(), _p = new V3(), _oc = new V3(), _ofw = new V3();
 const _m4 = new THREE.Matrix4(), _R = new THREE.Matrix3(), _Rt = new THREE.Matrix3(), _D = new THREE.Matrix3(), _Iw = new THREE.Matrix3(), _qw = new THREE.Quaternion();
-function computeIw(q) { _m4.makeRotationFromQuaternion(q); _R.setFromMatrix4(_m4); _Rt.copy(_R).transpose(); _D.set(IDIAG.x, 0, 0, 0, IDIAG.y, 0, 0, 0, IDIAG.z); _Iw.multiplyMatrices(_R, _D).multiply(_Rt); }
+let CUR_M = PH.m;
+function computeIw(q, T = VTYPES.buggy) { CUR_M = T.m; const I = T.idiag; _m4.makeRotationFromQuaternion(q); _R.setFromMatrix4(_m4); _Rt.copy(_R).transpose(); _D.set(I.x, 0, 0, 0, I.y, 0, 0, 0, I.z); _Iw.multiplyMatrices(_R, _D).multiply(_Rt); }
 function addForce(v, p, f) { _F.add(f); _r.subVectors(p, v.pos); _tf.crossVectors(_r, f); _T.add(_tf); }
-function applyImpulse(v, p, J) { v.vel.addScaledVector(J, 1 / PH.m); _ri.subVectors(p, v.pos); _ti.crossVectors(_ri, J).applyMatrix3(_Iw); v.w.add(_ti); }
-function effMass(r, n) { _rn.crossVectors(r, n).applyMatrix3(_Iw); _rn2.crossVectors(_rn, r); return 1 / PH.m + n.dot(_rn2); }
+function applyImpulse(v, p, J) { v.vel.addScaledVector(J, 1 / CUR_M); _ri.subVectors(p, v.pos); _ti.crossVectors(_ri, J).applyMatrix3(_Iw); v.w.add(_ti); }
+function effMass(r, n) { _rn.crossVectors(r, n).applyMatrix3(_Iw); _rn2.crossVectors(_rn, r); return 1 / CUR_M + n.dot(_rn2); }
 function integrateQuat(q, w, dt) { _qw.set(w.x * dt * 0.5, w.y * dt * 0.5, w.z * dt * 0.5, 0).multiply(q); q.set(q.x + _qw.x, q.y + _qw.y, q.z + _qw.z, q.w + _qw.w).normalize(); }
-function groundRay(p, up) {
+function groundRay(p, up, R = PH.L + PH.r) {
   if (up.y < 0.25) return Infinity;
-  const f = t => (p.y - up.y * t) - H(p.x - up.x * t, p.z - up.z * t), reach = PH.L + PH.r;
+  const f = t => (p.y - up.y * t) - H(p.x - up.x * t, p.z - up.z * t), reach = R;
   if (f(reach) > 0) return Infinity;
   let a = -0.4, b = reach; if (f(a) <= 0) return a;
   for (let k = 0; k < 9; k++) { const m = (a + b) / 2; if (f(m) > 0) a = m; else b = m; }
@@ -576,26 +637,26 @@ function contactImpulse(v, p, n, pen, e, mu) {
   return vn;
 }
 function stepVehicle(v, ctrl, dt) {
-  const m = PH.m;
+  const T = v.T, m = T.m;
   _up.set(0, 1, 0).applyQuaternion(v.q); _fw.set(0, 0, 1).applyQuaternion(v.q); _lf.set(1, 0, 0).applyQuaternion(v.q);
-  computeIw(v.q);
+  computeIw(v.q, T);
   _F.set(0, -9.81 * m, 0); _T.set(0, 0, 0);
   const spd = v.vel.dot(_fw);
-  const maxS = 0.6 / (1 + Math.abs(spd) * 0.07);
+  const maxS = T.steer / (1 + Math.abs(spd) * 0.07);
   v.steer += clamp(ctrl.st * maxS - v.steer, -3.2 * dt, 3.2 * dt);
   let drive = 0, braking = false;
-  if (ctrl.th > 0) { if (spd < -0.8) braking = true; else drive = PH.eng * ctrl.th * Math.max(0, 1 - spd / PH.vmax); }
-  else if (ctrl.th < 0) { if (spd > 0.8) braking = true; else drive = PH.eng * 0.7 * ctrl.th * Math.max(0, 1 + spd / 13); }
+  if (ctrl.th > 0) { if (spd < -0.8) braking = true; else drive = T.eng * ctrl.th * Math.max(0, 1 - spd / T.vmax); }
+  else if (ctrl.th < 0) { if (spd > 0.8) braking = true; else drive = T.eng * 0.7 * ctrl.th * Math.max(0, 1 + spd / 13); }
   v.braking = braking || ctrl.hb > 0;
-  let contacts = 0; const reach = PH.L + PH.r, qm = m / 4 / dt, D = v.dist, X = v.comp;
-  for (let i = 0; i < 4; i++) { _mw.copy(MOUNTS[i]).applyQuaternion(v.q).add(v.pos); D[i] = groundRay(_mw, _up); X[i] = D[i] < reach ? Math.min(reach - D[i], PH.L + 0.2) : 0; }
+  let contacts = 0; const reach = T.L + T.r, qm = m / 4 / dt, D = v.dist, X = v.comp;
+  for (let i = 0; i < 4; i++) { _mw.copy(T.mounts[i]).applyQuaternion(v.q).add(v.pos); D[i] = groundRay(_mw, _up, reach); X[i] = D[i] < reach ? Math.min(reach - D[i], T.L + 0.2) : 0; }
   for (let i = 0; i < 4; i++) {
-    _mw.copy(MOUNTS[i]).applyQuaternion(v.q).add(v.pos);
+    _mw.copy(T.mounts[i]).applyQuaternion(v.q).add(v.pos);
     const d = D[i];
     if (d < reach) {
       contacts++;
       const x = X[i], xv = clamp((x - v.prevX[i]) / dt, -6, 6); v.prevX[i] = x;
-      let fs = PH.k * Math.min(x, PH.L) + PH.c * xv + 9000 * (x - X[i ^ 1]); if (x > PH.L) fs += 90000 * (x - PH.L);
+      let fs = T.k * Math.min(x, T.L) + T.c * xv + T.ar * (x - X[i ^ 1]); if (x > T.L) fs += 90000 * (x - T.L);
       fs = clamp(fs, 0, 28000);
       _cp.copy(_mw).addScaledVector(_up, -d); groundNormal(_cp.x, _cp.z, _n);
       addForce(v, _mw, _f.copy(_up).multiplyScalar(fs));
@@ -603,18 +664,18 @@ function stepVehicle(v, ctrl, dt) {
       _wf.copy(_fw).multiplyScalar(Math.cos(s)).addScaledVector(_lf, Math.sin(s)); _wf.addScaledVector(_n, -_wf.dot(_n)).normalize();
       _sd.crossVectors(_n, _wf).normalize();
       _r.subVectors(_cp, v.pos); _vp.crossVectors(v.w, _r).add(v.vel);
-      const vl = _vp.dot(_wf), vs = _vp.dot(_sd), hb = i >= 2 && ctrl.hb > 0, mu = PH.mu * (hb ? 0.5 : 1);
-      let flat = -vs * qm * 0.3, flong = drive / 4 - vl * 35;
-      if (braking) flong -= Math.sign(vl) * Math.min(PH.brake / 4, Math.abs(vl) * qm * 0.4);
+      const vl = _vp.dot(_wf), vs = _vp.dot(_sd), hb = i >= 2 && ctrl.hb > 0, mu = T.mu * (hb ? 0.5 : 1);
+      let flat = -vs * qm * 0.3, flong = (T.rwd ? (i >= 2 ? drive / 2 : 0) : drive / 4) - vl * 35;
+      if (braking) flong -= Math.sign(vl) * Math.min(T.brake / 4, Math.abs(vl) * qm * 0.4);
       if (ctrl.th === 0 && Math.abs(spd) < 1.5 && !hb) flong -= vl * qm * 0.2;
       if (hb) flong = -Math.sign(vl) * Math.min(mu * fs * 0.9, Math.abs(vl) * qm * 0.4);
       const max = mu * fs, mag = Math.hypot(flat, flong);
       if (mag > max) { flat *= max / mag; flong *= max / mag; }
       _f.copy(_wf).multiplyScalar(flong).addScaledVector(_sd, flat);
-      _ap.copy(_cp).addScaledVector(_up, 0.62);
+      _ap.copy(_cp).addScaledVector(_up, T.rollH);
       addForce(v, _ap, _f);
-      v.wOff[i] = Math.max(d - PH.r, -0.1); v.wVel[i] = hb ? v.wVel[i] * 0.8 : vl; v.wSlip[i] = Math.abs(vs) + (hb ? Math.abs(vl) * 0.4 : 0) + (drive && Math.abs(spd) < 4 ? Math.abs(ctrl.th) * 2 : 0);
-    } else { v.prevX[i] = 0; v.wOff[i] = PH.L; v.wVel[i] = v.wVel[i] * 0.995 + ctrl.th * 0.3; v.wSlip[i] = 0; }
+      v.wOff[i] = Math.max(d - T.r, -0.1); v.wVel[i] = hb ? v.wVel[i] * 0.8 : vl; v.wSlip[i] = Math.abs(vs) + (hb ? Math.abs(vl) * 0.4 : 0) + (drive && Math.abs(spd) < 4 ? Math.abs(ctrl.th) * 2 : 0);
+    } else { v.prevX[i] = 0; v.wOff[i] = T.L; v.wVel[i] = v.wVel[i] * 0.995 + ctrl.th * 0.3; v.wSlip[i] = 0; }
   }
   v.contacts = contacts;
   _F.addScaledVector(v.vel, -0.9 * v.vel.length());
@@ -624,23 +685,37 @@ function stepVehicle(v, ctrl, dt) {
   v.w.multiplyScalar(1 - (contacts ? 0.8 : 0.25) * dt);
   v.pos.addScaledVector(v.vel, dt);
   integrateQuat(v.q, v.w, dt);
-  computeIw(v.q);
+  computeIw(v.q, T);
   // hull vs ground & obstacles
-  for (const lp of HULL) {
+  for (const lp of T.hull) {
     _p.copy(lp).applyQuaternion(v.q).add(v.pos);
     const pen = H(_p.x, _p.z) - _p.y;
     if (pen > 0) { groundNormal(_p.x, _p.z, _n); contactImpulse(v, _p, _n, pen * _n.y, 0.15, 0.7); }
     for (const s of SOLIDS) {
+      if (s.prop && !s.prop.alive) continue;
       const dx = _p.x - s.c.x, dz = _p.z - s.c.z; if (dx * dx + dz * dz > (s.r + 0.1) ** 2) continue;
-      _n.subVectors(_p, s.c); const d = _n.length(); if (d < s.r && d > 1e-3) { _n.multiplyScalar(1 / d); const vn = contactImpulse(v, _p, _n, s.r - d, 0.2, 0.12); if (vn < -4) bump(v, _p, -vn); }
+      _n.subVectors(_p, s.c); const d = _n.length();
+      if (d < s.r && d > 1e-3) {
+        _n.multiplyScalar(1 / d);
+        if (s.prop) {
+          const hit = -v.vel.dot(_n);
+          if (hit > PROP_KIND[s.prop.kind].ram) {
+            // fast enough to break it: the simulating owner decides; predicted copies just pass through
+            if (!resimming && v.mode !== 'remote') { destroyProp(s.prop, v.mode === 'local' && myVeh() === v, true); v.vel.multiplyScalar(s.prop.kind === 'cactus' ? 0.93 : 0.88); }
+            continue;
+          }
+        }
+        const vn = contactImpulse(v, _p, _n, s.r - d, 0.2, 0.12); if (vn < -4) bump(v, _p, -vn);
+      }
     }
     for (const o of vehicles) {
       if (o === v || o === v.self) continue;
       _ofw.set(0, 0, 1).applyQuaternion(o.q);
-      for (const k of [-1.1, 1.1]) {
+      const OT = o.T;
+      for (const k of [-OT.len, OT.len]) {
         _oc.copy(o.pos).addScaledVector(_ofw, k);
         _n.subVectors(_p, _oc); const d = _n.length();
-        if (d < 1.2 && d > 1e-3) { _n.multiplyScalar(1 / d); const vn = contactImpulse(v, _p, _n, 1.2 - d, 0.3, 0.3); if (o.sleep) o.sleep = false; if (vn < -4) bump(v, _p, -vn); }
+        if (d < OT.rad && d > 1e-3) { _n.multiplyScalar(1 / d); const vn = contactImpulse(v, _p, _n, OT.rad - d, 0.3, 0.3); if (o.sleep) o.sleep = false; if (vn < -4) bump(v, _p, -vn); }
       }
     }
   }
@@ -734,6 +809,13 @@ function impact(t) {
   const p = h.p;
   if (h.type === 'ground') { spawnDust(p, 0.45, '#dcb07e'); if (Math.random() < 0.4) spawnDebris(p, 1, '#b98552', 3, 0.08); }
   else if (h.type === 'rock') { spawnSpark(p, 5); spawnDust(p, 0.4, '#c4805a'); }
+  else if (h.type === 'prop') {
+    const pr = PROPS[h.id];
+    if (pr.kind === 'drum') { for (let i = 0; i < 3; i++) spawnSpark(p, 7); sndPing(proxVol(p) * 0.25); }
+    else if (pr.kind === 'crate') { spawnDebris(p, 1, '#93683f', 3, 0.08); spawnDust(p, 0.3, '#b08a5c'); }
+    else { spawnDebris(p, 1, '#5c7a3a', 3, 0.06); }
+    if (t.mine && pr.alive && Number.isFinite(pr.hp)) { pr.hp -= 1; if (pr.hp <= 0) destroyProp(pr, true, true); }
+  }
   else if (h.type === 'veh' || h.type === 'person') { for (let i = 0; i < 3; i++) spawnSpark(p, 7); }
   else if (h.type === 'target') {
     const tg = TARGETS[h.id]; for (let i = 0; i < 3; i++) spawnSpark(p, 6);
@@ -753,7 +835,7 @@ function castRay(o, d, maxT, skipVeh, out) {
     if (_rp.y < H(_rp.x, _rp.z)) { let a = prev, b = t; for (let k = 0; k < 7; k++) { const mid = (a + b) / 2; _rp.copy(o).addScaledVector(d, mid); if (_rp.y < H(_rp.x, _rp.z)) b = mid; else a = mid; } out.t = (a + b) / 2; out.type = 'ground'; break; }
     prev = t; step = 0.6 + t * 0.012;
   }
-  for (const s of SOLIDS) { const t = raySphere(o, d, s.c, s.r); if (t < out.t) { out.t = t; out.type = 'rock'; } }
+  for (const s of SOLIDS) { if (s.prop && !s.prop.alive) continue; const t = raySphere(o, d, s.c, s.r); if (t < out.t) { out.t = t; out.type = s.prop ? 'prop' : 'rock'; out.id = s.prop ? s.prop.id : -1; } }
   for (const tg of TARGETS) { if (tg.down) continue; const t = raySphere(o, d, tg.c, tg.r); if (t < out.t) { out.t = t; out.type = 'target'; out.id = tg.id; } }
   for (const v of vehicles) { if (v === skipVeh) continue; _ofw.set(0, 0, 1).applyQuaternion(v.q); for (const k of [-1, 0.9]) { _oc.copy(v.pos).addScaledVector(_ofw, k); const t = raySphere(o, d, _oc, 1.15); if (t < out.t) { out.t = t; out.type = 'veh'; out.id = v.id; } } }
   for (const rp of remotes.values()) { if (rp.seat || !rp.fig.g.parent) continue; _oc.copy(rp.pos); _oc.y += 1; const t = raySphere(o, d, _oc, 0.55); if (t < out.t) { out.t = t; out.type = 'person'; } }
@@ -789,7 +871,7 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { ret
 const me = {
   name: store.get('ratel-name') || NAMES[Math.floor(Math.random() * NAMES.length)] + '-' + (10 + Math.floor(Math.random() * 90)),
   color: PALETTE.includes(store.get('ratel-color')) ? store.get('ratel-color') : PALETTE[Math.floor(Math.random() * PALETTE.length)],
-  score: 0, vx: 0, vz: 0, seat: null, pos: new V3(rr(-2, 2) + (Math.random() - 0.5) * 3, 0, rr(-1.5, 1.5)), vy: 0, yaw: PI * Math.random() * 2, ground: true, spd: 0, ph: 0, hits: [], hitSeq: 0, fig: null
+  score: 0, vx: 0, vz: 0, kx: 0, kz: 0, props: [], propSeq: 0, seat: null, pos: new V3(rr(-2, 2) + (Math.random() - 0.5) * 3, 0, rr(-1.5, 1.5)), vy: 0, yaw: PI * Math.random() * 2, ground: true, spd: 0, ph: 0, hits: [], hitSeq: 0, fig: null
 };
 me.pos.y = H(me.pos.x, me.pos.z);
 me.fig = buildPerson(me.color); scene.add(me.fig.g);
@@ -816,7 +898,7 @@ addEventListener('mouseup', e => { if (e.button === 0) mouseL = false; if (e.but
 addEventListener('mousemove', e => { if (!started) return; if (locked() || dragging) { camYaw -= e.movementX * 0.0024; camPitch = clamp(camPitch - e.movementY * 0.002, -1.15, 0.85); lastMouse = performance.now(); } });
 document.addEventListener('pointerlockchange', () => { $('lock').style.display = started && !locked() ? 'block' : 'none'; });
 
-function seatWorld(v, k, out) { return (k === 'd' ? v.mesh.seatD : v.mesh.gunSpot).getWorldPosition(out); }
+function seatWorld(v, k, out) { return v.mesh.seats[k].getWorldPosition(out); }
 function seatOcc(vid, k) {
   if (me.seat && me.seat.v === vid && me.seat.k === k) return { me: true, name: me.name, color: me.color };
   for (const rp of remotes.values()) if (rp.seat && rp.seat.v === vid && rp.seat.k === k) return rp;
@@ -825,7 +907,7 @@ function seatOcc(vid, k) {
 const _sw = new V3();
 function nearestSeat() {
   let best = null, bd = 4.2;
-  for (const v of vehicles) for (const k of ['d', 'g']) {
+  for (const v of vehicles) for (const k of v.T.seats) {
     if (seatOcc(v.id, k)) continue; seatWorld(v, k, _sw); const d = Math.hypot(_sw.x - me.pos.x, _sw.z - me.pos.z);
     if (d < bd) { bd = d; best = { v: v.id, k }; }
   }
@@ -834,19 +916,19 @@ function nearestSeat() {
 function enterSeat(vid, k) {
   const v = vehicles[vid];
   me.seat = { v: vid, k, t: Date.now() };
-  if (k === 'd') claimVehicle(v);
-  else { camYaw = Math.atan2(_fw.set(0, 0, 1).applyQuaternion(v.q).x, _fw.z) + v.tYaw; camPitch = -0.05; }
-  publish(true);
+  if (k === 'd') claimVehicle(v, true);
+  else if (k === 'g') { camYaw = Math.atan2(_fw.set(0, 0, 1).applyQuaternion(v.q).x, _fw.z) + v.tYaw; camPitch = -0.05; }
+  publish(true); renderRoster();
 }
 function exitSeat(msg) {
   const v = myVeh(); if (!v) return;
-  const off = me.seat.k === 'd' ? new V3(2.4, 0, 0.1) : new V3(-2.4, 0, -1.3);
+  const off = new V3(...v.T.exit[me.seat.k]);
   off.applyQuaternion(v.q).add(v.pos);
   me.pos.set(off.x, H(off.x, off.z), off.z); me.vy = 0; me.yaw = camYaw;
   if (me.seat.k === 'd') v.ctrl = { th: 0, st: 0, hb: 0 };
   me.seat = null; scene.add(me.fig.g); me.fig.g.position.copy(me.pos);
   if (msg) toast(msg);
-  publish(true);
+  publish(true); renderRoster();
 }
 function switchSeat(k) {
   const v = myVeh(); if (!v || me.seat.k === k) return;
@@ -857,9 +939,9 @@ function switchSeat(k) {
 function onKey(code) {
   if (code === 'KeyM') { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.55; toast(muted ? 'Sound off' : 'Sound on'); }
   if (code === 'KeyE') { if (me.seat) exitSeat(); else { const s = nearestSeat(); if (s) enterSeat(s.v, s.k); } }
-  if (code === 'KeyQ' && me.seat) switchSeat(me.seat.k === 'd' ? 'g' : 'd');
-  if (code === 'Digit1' && me.seat) switchSeat('d');
-  if (code === 'Digit2' && me.seat) switchSeat('g');
+  if (code === 'KeyQ' && me.seat) { const S = myVeh().T.seats; switchSeat(S[(S.indexOf(me.seat.k) + 1) % S.length]); }
+  if (code === 'Digit1' && me.seat) switchSeat(myVeh().T.seats[0]);
+  if (code === 'Digit2' && me.seat && myVeh().T.seats[1]) switchSeat(myVeh().T.seats[1]);
   if (code === 'KeyR' && me.seat && me.seat.k === 'd') {
     const v = myVeh(); const f = _fw.set(0, 0, 1).applyQuaternion(v.q);
     v.q.setFromAxisAngle(_ya, Math.atan2(f.x, f.z)); v.pos.y = H(v.pos.x, v.pos.z) + 1.6; v.vel.set(0, 0, 0); v.w.set(0, 0, 0); v.sleep = false;
@@ -878,6 +960,59 @@ function knockDown(t, mine) {
     publish(true); renderRoster();
   }
   return true;
+}
+const expLight = new THREE.PointLight('#ffae5c', 0, 40, 1.6); scene.add(expLight);
+const sndCrack = v => { noise(0.25, 'bandpass', 1400, 1.5, 0.5 * v); noise(0.4, 'lowpass', 500, 0.6, 0.35 * v); };
+const sndCrunch = v => { noise(0.3, 'bandpass', 700, 1.2, 0.45 * v); tone(160, 90, 0.2, 0.15 * v, 'triangle'); };
+function destroyProp(pr, mine, broadcast) {
+  if (!pr || !pr.alive) return;
+  pr.alive = false; pr.obj.visible = false; pr.respawnAt = performance.now() + PROP_KIND[pr.kind].respawn;
+  const c = pr.solid.c;
+  if (pr.kind === 'drum') explode(c, mine, pr);
+  else if (pr.kind === 'crate') {
+    spawnDebris(c, 12, ['#93683f', '#6b4a2c', '#a87a4b'], 7, 0.22);
+    for (let i = 0; i < 4; i++) spawnDust(_sv.set(c.x + (Math.random() - 0.5), c.y, c.z + (Math.random() - 0.5)), 0.8, '#c9a678');
+    sndCrack(proxVol(c));
+  } else {
+    spawnDebris(_sv.set(c.x, c.y + 0.4, c.z), 9, ['#5c7a3a', '#4c6a2f', '#6e8c45'], 6, 0.2);
+    spawnDust(_sv.set(c.x, c.y - 0.5, c.z), 1, '#d8b585'); sndCrunch(proxVol(c));
+  }
+  if (broadcast) { me.props.push([pr.id, ++me.propSeq]); if (me.props.length > 16) me.props.shift(); publish(true); }
+}
+const _ex = new V3(), _ej = new V3();
+function explode(c, mine, src) {
+  const vol = proxVol(c);
+  spawnPuff(c, _sv.set(0, 1, 0), '#fff2c0', 1.5, 7, 0.35, 1, true);
+  for (let i = 0; i < 7; i++) spawnPuff(_ex.set(c.x + (Math.random() - 0.5) * 1.5, c.y + Math.random(), c.z + (Math.random() - 0.5) * 1.5), _sv.set((Math.random() - 0.5) * 4, 3 + Math.random() * 3, (Math.random() - 0.5) * 4), i % 2 ? '#ff9a2e' : '#ffcc55', 1.2, 4.5, 0.6 + Math.random() * 0.3, 0.95, true);
+  for (let i = 0; i < 12; i++) spawnPuff(_ex.set(c.x, c.y + 0.5, c.z), _sv.set((Math.random() - 0.5) * 5, 2 + Math.random() * 4, (Math.random() - 0.5) * 5), i % 3 ? '#3b322c' : '#5a4f45', 1.2, 6, 2.5 + Math.random() * 1.5, 0.7, false, 0.6);
+  for (let i = 0; i < 14; i++) spawnSpark(c, 16);
+  spawnDebris(c, 12, src && src.blue ? ['#2f5f7a', '#2a2a2d', '#555'] : ['#b2392a', '#2a2a2d', '#555'], 14, 0.2);
+  expLight.position.copy(c); expLight.position.y += 1.2; expLight.intensity = 120;
+  sndBoom(vol); shake = Math.min(1.2, shake + vol * 1.1);
+  // blast: throw every buggy and car nearby (each player applies it to their own copies; the owner's updates confirm it)
+  for (const v of vehicles) {
+    const d = v.pos.distanceTo(c); if (d > 9) continue;
+    const k = 1 - d / 9; _ej.subVectors(v.pos, c); _ej.y = 0; if (_ej.lengthSq() < 1e-4) _ej.set(1, 0, 0); _ej.normalize().multiplyScalar(9000 * k); _ej.y = 8500 * k;
+    _ex.copy(v.pos).add(_sv.set((Math.random() - 0.5) * 1.2, -0.3, (Math.random() - 0.5) * 2));
+    computeIw(v.q, v.T); applyImpulse(v, _ex, _ej); v.sleep = false; v.sleepT = 0;
+  }
+  if (!me.seat) { const d = Math.hypot(me.pos.x - c.x, me.pos.z - c.z); if (d < 6) { const k = 1 - d / 6, dx = (me.pos.x - c.x) / (d || 1), dz = (me.pos.z - c.z) / (d || 1); me.kx += dx * 14 * k; me.kz += dz * 14 * k; me.vy = Math.max(me.vy, 4 + 6 * k); me.ground = false; } }
+  for (const t of TARGETS) if (!t.down && t.c.distanceTo(c) < (t.kind === 'plate' ? 6 : 5)) knockDown(t, mine);
+  for (const q of PROPS) {
+    if (!q.alive || q === src) continue;
+    const d = q.solid.c.distanceTo(c);
+    if (q.kind === 'drum' && d < 4.5) setTimeout(() => destroyProp(q, mine, false), 110 + Math.random() * 170);
+    else if (q.kind !== 'drum' && d < 3.2) destroyProp(q, false, false);
+  }
+}
+function updateProps(now) {
+  expLight.intensity *= 0.86;
+  for (const pr of PROPS) {
+    if (pr.alive || now < pr.respawnAt) continue;
+    const c = pr.solid.c;
+    if (vehicles.some(v => v.pos.distanceTo(c) < pr.solid.r + 2.6) || (!me.seat && Math.hypot(me.pos.x - c.x, me.pos.z - c.z) < 1.5)) { pr.respawnAt = now + 2000; continue; }
+    pr.alive = true; pr.hp = PROP_KIND[pr.kind].hp; pr.obj.visible = true; spawnDust(_sv.set(c.x, c.y - 0.3, c.z), 0.5, '#e2b98a');
+  }
 }
 function updateTargets(dt, now) {
   const time = Date.now() / 1000;
@@ -960,11 +1095,12 @@ function applySnapshot(v, st) {
   else { v.errP.subVectors(_sp, v.pos); v.errV.multiplyScalar(0.5); if (v.errV.dot(v.errP) > 0) v.errV.set(0, 0, 0); v.errQ.copy(_sq).multiply(_iq.copy(v.q).invert()); }
 }
 function updateVehicleVisual(v, dt) {
-  const M = v.mesh; M.root.position.copy(v.rpos); M.root.quaternion.copy(v.rq);
+  const M = v.mesh, T = v.T; M.root.position.copy(v.rpos); M.root.quaternion.copy(v.rq);
   M.wheels.forEach((w, i) => {
     w.steer.rotation.y = i < 2 ? v.steer : 0; w.hub.position.y = -v.wOff[i];
-    v.wAng[i] += v.wVel[i] / PH.r * dt; w.spin.rotation.x = v.wAng[i];
-    const hy = MOUNTS[i].y - v.wOff[i];
+    v.wAng[i] += v.wVel[i] / T.r * dt; w.spin.rotation.x = v.wAng[i];
+    const hy = T.mounts[i].y - v.wOff[i];
+    if (!w.strut) return;
     setTube(w.strut, _a.set(w.sx * 0.8, 0.3, w.z), _b.set(w.sx * 0.98, hy, w.z));
     setTube(w.arm, _a.set(w.sx * 0.5, -0.28, w.z + 0.2), _b.set(w.sx * 0.95, hy - 0.05, w.z));
     setTube(w.arm2, _a.set(w.sx * 0.5, -0.28, w.z - 0.2), _b.set(w.sx * 0.95, hy - 0.05, w.z));
@@ -975,22 +1111,24 @@ function updateVehicleVisual(v, dt) {
   _wq.copy(v.q).invert(); _a.applyQuaternion(_wq);
   v.antVX += (-v.antX * 60 - v.antVX * 4 + _a.z * 0.06) * dt; v.antVZ += (-v.antZ * 60 - v.antVZ * 4 - _a.x * 0.06) * dt;
   v.antX = clamp(v.antX + v.antVX * dt, -0.6, 0.6); v.antZ = clamp(v.antZ + v.antVZ * dt, -0.6, 0.6);
-  M.ant.rotation.set(v.antX, 0, v.antZ);
+  if (M.ant) M.ant.rotation.set(v.antX, 0, v.antZ);
   // turret
+  if (M.tYaw) {
   M.tYaw.rotation.y = v.tYaw; M.tPitch.rotation.x = -v.tPitch;
   v.barrel += v.spin * 42 * dt; M.barrels.rotation.z = v.barrel; M.barrels.position.z = 0.5 - (v.flashT > 0 ? 0.04 : 0);
   M.bMat.emissiveIntensity = v.heat * v.heat * 2.2;
   v.flashT -= dt; M.flash.visible = v.flashT > 0; if (M.flash.visible) { M.flash.rotation.z = Math.random() * 6; M.flash.scale.setScalar(0.7 + Math.random() * 0.6); }
+  }
   // dust + exhaust
   const spd = v.vel.length();
-  for (let i = 0; i < 4; i++) if (v.wOff[i] < PH.L - 0.01) {
+  for (let i = 0; i < 4; i++) if (v.wOff[i] < T.L - 0.01) {
     const chance = (v.wSlip[i] > 3.5 ? 0.45 : 0) + (spd > 9 ? 0.15 : 0);
-    if (Math.random() < chance * dt * 30) { _mw.copy(MOUNTS[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z) + 0.2; spawnDust(_mw, 0.8 + Math.min(spd, 25) / 25); }
+    if (Math.random() < chance * dt * 30) { _mw.copy(T.mounts[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z) + 0.2; spawnDust(_mw, 0.8 + Math.min(spd, 25) / 25); }
     v.trk[i] += Math.abs(v.wVel[i]) * dt + v.wSlip[i] * dt * 0.5;
-    if (v.trk[i] > 0.6) { v.trk[i] = 0; _mw.copy(MOUNTS[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z); groundNormal(_mw.x, _mw.z, _n); _fw.set(0, 0, 1).applyQuaternion(v.q); if (i < 2) _fw.applyAxisAngle(_n, v.steer); addTrack(_mw, _n, _fw); }
+    if (v.trk[i] > 0.6) { v.trk[i] = 0; _mw.copy(T.mounts[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z); groundNormal(_mw.x, _mw.z, _n); _fw.set(0, 0, 1).applyQuaternion(v.q); if (i < 2) _fw.applyAxisAngle(_n, v.steer); addTrack(_mw, _n, _fw); }
   }
   const driven = !!seatOcc(v.id, 'd');
-  if (driven) { v.exT -= dt; if (v.exT < 0) { v.exT = 0.14 - Math.abs(v.ctrl.th || 0) * 0.08; _mw.set(-0.55, -0.18, -2.25).applyQuaternion(v.rq).add(v.rpos); spawnPuff(_mw, _sv.set(0, 0.6, 0).addScaledVector(_fw.set(0, 0, -1).applyQuaternion(v.q), 1.2), '#7b6f66', 0.2, 1.0 + Math.abs(v.ctrl.th || 0), 0.9, 0.35, false); } }
+  if (driven) { v.exT -= dt; if (v.exT < 0) { v.exT = 0.14 - Math.abs(v.ctrl.th || 0) * 0.08; _mw.fromArray(T.exhaust).applyQuaternion(v.rq).add(v.rpos); spawnPuff(_mw, _sv.set(0, 0.6, 0).addScaledVector(_fw.set(0, 0, -1).applyQuaternion(v.q), 1.2), '#7b6f66', 0.2, 1.0 + Math.abs(v.ctrl.th || 0), 0.9, 0.35, false); } }
 }
 function aimLocal(v, worldP) { _lp.copy(worldP); v.mesh.root.worldToLocal(_lp); _lp.sub(TURRET_PIVOT); return { yaw: Math.atan2(_lp.x, _lp.z), pitch: Math.atan2(_lp.y, Math.hypot(_lp.x, _lp.z)) }; }
 function fireShot(v, mine) {
@@ -1009,6 +1147,7 @@ function fireShot(v, mine) {
 }
 function updateGuns(dt) {
   for (const v of vehicles) {
+    if (!v.T.gun) continue;
     const occ = seatOcc(v.id, 'g');
     if (occ && occ.me) {
       // local gunner: aim from camera ray
@@ -1044,9 +1183,9 @@ function rams() {
 function updateFoot(dt) {
   const f = me.fig;
   if (me.seat) {
-    const v = myVeh(), anchor = me.seat.k === 'd' ? v.mesh.seatD : v.mesh.gunSpot;
+    const v = myVeh(), anchor = v.mesh.seats[me.seat.k];
     if (f.g.parent !== anchor) { anchor.add(f.g); f.g.position.set(0, 0, 0); f.g.rotation.set(0, 0, 0); }
-    posePerson(f, me.seat.k === 'd' ? 'sit' : 'gun', 0, 0);
+    posePerson(f, me.seat.k === 'g' ? 'gun' : me.seat.k === 'p' ? 'ride' : 'sit', 0, 0);
     f.aL.rotation.z = me.seat.k === 'd' ? -v.steer * 0.6 : 0; f.aR.rotation.z = f.aL.rotation.z;
     me.pos.copy(v.rpos);
     return;
@@ -1063,11 +1202,12 @@ function updateFoot(dt) {
   me.pos.x += dx * me.spd * dt; me.pos.z += dz * me.spd * dt; me.vx = dx * me.spd; me.vz = dz * me.spd;
   if (keys.has('Space') && me.ground) { me.vy = 5.8; me.ground = false; }
   me.vy -= 18 * dt; me.pos.y += me.vy * dt;
+  if (me.kx || me.kz) { me.pos.x += me.kx * dt; me.pos.z += me.kz * dt; const kd = Math.exp(-dt * (me.ground ? 6 : 1)); me.kx *= kd; me.kz *= kd; if (Math.abs(me.kx) + Math.abs(me.kz) < 0.05) me.kx = me.kz = 0; }
   const g = H(me.pos.x, me.pos.z); if (me.pos.y <= g) { me.pos.y = g; me.vy = 0; me.ground = true; }
-  for (const s of SOLIDS) { const ddx = me.pos.x - s.c.x, ddz = me.pos.z - s.c.z, d = Math.hypot(ddx, ddz), rr2 = s.r * 0.92 + 0.35; if (d < rr2 && me.pos.y < s.c.y + s.r * 0.6 && d > 1e-3) { me.pos.x = s.c.x + ddx / d * rr2; me.pos.z = s.c.z + ddz / d * rr2; } }
+  for (const s of SOLIDS) { if (s.prop && !s.prop.alive) continue; const ddx = me.pos.x - s.c.x, ddz = me.pos.z - s.c.z, d = Math.hypot(ddx, ddz), rr2 = s.r * 0.92 + 0.35; if (d < rr2 && me.pos.y < s.c.y + s.r * 0.6 && d > 1e-3) { me.pos.x = s.c.x + ddx / d * rr2; me.pos.z = s.c.z + ddz / d * rr2; } }
   for (const v of vehicles) {
     _ofw.set(0, 0, 1).applyQuaternion(v.q);
-    for (const k of [-1.1, 1.1]) { _oc.copy(v.pos).addScaledVector(_ofw, k); const ddx = me.pos.x - _oc.x, ddz = me.pos.z - _oc.z, d = Math.hypot(ddx, ddz); if (d < 1.55 && d > 1e-3) { me.pos.x = _oc.x + ddx / d * 1.55; me.pos.z = _oc.z + ddz / d * 1.55; } }
+    const R0 = v.T.rad + 0.35; for (const k of [-v.T.len, v.T.len]) { _oc.copy(v.pos).addScaledVector(_ofw, k); const ddx = me.pos.x - _oc.x, ddz = me.pos.z - _oc.z, d = Math.hypot(ddx, ddz); if (d < R0 && d > 1e-3) { me.pos.x = _oc.x + ddx / d * R0; me.pos.z = _oc.z + ddz / d * R0; } }
   }
   me.pos.x = clamp(me.pos.x, -194, 194); me.pos.z = clamp(me.pos.z, -194, 194);
   me.ph += dt * me.spd * 1.7;
@@ -1085,11 +1225,11 @@ function updateCamera(dt, now) {
   camDir(_cd);
   let dist = 5, fov = 70;
   if (!v) { _ct.copy(me.pos); _ct.y += 1.6; }
-  else if (me.seat.k === 'd') {
-    _ct.copy(v.rpos); _ct.y += 1.5; dist = 9.5;
+  else if (me.seat.k !== 'g') {
+    _ct.copy(v.rpos); _ct.y += v.T.camH; dist = v.T.camDist;
     const f = _fw.set(0, 0, 1).applyQuaternion(v.q), spd = v.vel.dot(f);
     if (now - lastMouse > 1300 && Math.abs(spd) > 3) { const target = Math.atan2(f.x, f.z) + (spd < -3 ? PI : 0); camYaw += angDiff(camYaw, target) * Math.min(1, dt * 2.2); camPitch = lerp(camPitch, -0.2, Math.min(1, dt * 1.5)); camDir(_cd); }
-    fov = 70 + clamp(Math.abs(spd) / 34, 0, 1) * 12;
+    fov = 70 + clamp(Math.abs(spd) / v.T.vmax, 0, 1) * 12;
   } else { v.mesh.tYaw.getWorldPosition(_ct); _ct.y += 2.35; dist = 4.8; fov = mouseR ? 40 : 66; }
   _cpos.copy(_ct).addScaledVector(_cd, -dist);
   const g = H(_cpos.x, _cpos.z) + 0.5; if (_cpos.y < g) _cpos.y = g;
@@ -1121,7 +1261,7 @@ function upsertRemote(p, now) {
   const pr = p.presence || {};
   const color = okColor(pr.c);
   if (!rp) {
-    rp = { peer: p.peer, fig: buildPerson(color), pos: new V3(), tpos: null, yaw: 0, spd: 0, ph: 0, seat: null, name: 'Player', color, score: 0, gun: null, lastSeq: null, label: document.createElement('div'), vs: {}, at: now };
+    rp = { peer: p.peer, fig: buildPerson(color), pos: new V3(), tpos: null, yaw: 0, spd: 0, ph: 0, seat: null, name: 'Player', color, score: 0, gun: null, lastSeq: null, lastPropSeq: null, label: document.createElement('div'), vs: {}, at: now };
     $('labels').appendChild(rp.label); remotes.set(p.peer, rp);
   }
   if (rp.color !== color) { const par = rp.fig.g.parent; if (par) par.remove(rp.fig.g); rp.fig = buildPerson(color); rp.color = color; }
@@ -1129,7 +1269,7 @@ function upsertRemote(p, now) {
   rp.name = (typeof pr.n === 'string' && pr.n.trim() ? pr.n.trim() : 'Player').slice(0, 16);
   rp.score = clamp(fin(pr.sc) | 0, 0, 99999);
   const s = pr.s;
-  rp.seat = s && typeof s === 'object' && vehicles[s.v] && (s.k === 'd' || s.k === 'g') ? { v: s.v | 0, k: s.k, t: fin(s.t) } : null;
+  rp.seat = s && typeof s === 'object' && vehicles[s.v] && vehicles[s.v].T.seats.includes(s.k) ? { v: s.v | 0, k: s.k, t: fin(s.t) } : null;
   const f = pr.f && arr(pr.f.p, 3);
   if (!rp.seat && f) {
     const fv = arr(pr.f.v, 2) || [0, 0];
@@ -1141,6 +1281,12 @@ function upsertRemote(p, now) {
   rp.gun = rp.seat && rp.seat.k === 'g' && g && typeof g === 'object' ? { y: fin(g.y), p: clamp(fin(g.p), -0.4, 1), f: !!g.f, s: clamp(fin(g.s), 0, 1), h: clamp(fin(g.h), 0, 1) } : null;
   rp.vs = {};
   if (pr.o && typeof pr.o === 'object') for (const v of vehicles) { const st = vstate(pr.o['v' + v.id], pr.ts); if (st) rp.vs[v.id] = st; }
+  if (Array.isArray(pr.pe)) {
+    const es = pr.pe.filter(h => Array.isArray(h) && Number.isInteger(h[0]) && Number.isFinite(h[1]));
+    const maxSeq = es.reduce((m, h) => Math.max(m, h[1]), 0);
+    if (rp.lastPropSeq === null) rp.lastPropSeq = maxSeq;
+    else { for (const h of es) if (h[1] > rp.lastPropSeq && PROPS[h[0]]) destroyProp(PROPS[h[0]], false, false); rp.lastPropSeq = Math.max(rp.lastPropSeq, maxSeq); }
+  }
   if (Array.isArray(pr.h)) {
     const hs = pr.h.filter(h => Array.isArray(h) && Number.isFinite(h[0]) && Number.isFinite(h[1]));
     const maxSeq = hs.reduce((m, h) => Math.max(m, h[1]), 0);
@@ -1160,7 +1306,8 @@ function resolveOwners(now) {
     for (const rp of remotes.values()) {
       const st = rp.vs[v.id]; if (!st) continue;
       if (st.e > v.maxEpoch) v.maxEpoch = st.e;
-      if (!best || st.e > best.e || (st.e === best.e && rp.peer < best.peer)) best = { e: st.e, peer: rp.peer, st };
+      const drv = rp.seat && rp.seat.v === v.id && rp.seat.k === 'd', bestDrv = best && (best.peer === myPeer ? !!(me.seat && me.seat.v === v.id && me.seat.k === 'd') : best.drv);
+      if (!best || st.e > best.e || (st.e === best.e && (drv && !bestDrv || drv === bestDrv && rp.peer < best.peer))) best = { e: st.e, peer: rp.peer, st, drv };
     }
     if (best && best.st) {
       if (v.myEpoch != null) { v.myEpoch = null; if (me.seat && me.seat.v === v.id && me.seat.k === 'd') exitSeat('Someone else took the wheel'); }
@@ -1170,7 +1317,7 @@ function resolveOwners(now) {
     else { v.ownerPeer = null; setMode(v, 'orphan'); }
   }
 }
-function claimVehicle(v) { v.maxEpoch += 1; v.myEpoch = v.maxEpoch; setMode(v, 'local'); v.ownerPeer = myPeer; }
+function claimVehicle(v, driver = false) { v.maxEpoch += driver ? 2 : 1; v.myEpoch = v.maxEpoch; setMode(v, 'local'); v.ownerPeer = myPeer; }
 function checkSeat() {
   if (!me.seat) return;
   for (const rp of remotes.values()) {
@@ -1238,7 +1385,7 @@ function encodeFast(sendV, sendF, sendG, mask) {
 function decodeFast(u8) {
   if (!(u8 instanceof Uint8Array) || u8.length < 7) return null;
   const d = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), fl = d.getUint8(0), nv = d.getUint8(1);
-  const need = 7 + nv * VREC + (fl & 1 ? 16 : 0) + (fl & 2 ? 6 : 0); if (nv > 4 || u8.length < need) return null;
+  const need = 7 + nv * VREC + (fl & 1 ? 16 : 0) + (fl & 2 ? 6 : 0); if (nv > 8 || u8.length < need) return null;
   const out = { ts: d.getUint32(2, true), mask: d.getUint8(6), o: {}, f: null, g: null }; let o = 7;
   for (let k = 0; k < nv; k++) {
     const code = d.getUint8(o + 26), cc = clamp(code & 127, 0, 26), x = [];
@@ -1254,7 +1401,7 @@ function decodeFast(u8) {
 }
 // Dead reckoning on the sender: a ghost copy of each owned buggy is simulated exactly as other players predict it,
 // starting from the (quantized) state last sent. A new update goes out only when reality drifts from the ghost.
-function makeGhost(v) { return { self: v, id: v.id, pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), w: new V3(), steer: 0, prevX: [0, 0, 0, 0], dist: [0, 0, 0, 0], comp: [0, 0, 0, 0], wOff: [0, 0, 0, 0], wVel: [0, 0, 0, 0], wSlip: [0, 0, 0, 0], contacts: 0, ctrl: { th: 0, st: 0, hb: 0 }, braking: false, sleep: false, idle: true }; }
+function makeGhost(v) { return { self: v, T: v.T, id: v.id, pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), w: new V3(), steer: 0, prevX: [0, 0, 0, 0], dist: [0, 0, 0, 0], comp: [0, 0, 0, 0], wOff: [0, 0, 0, 0], wVel: [0, 0, 0, 0], wSlip: [0, 0, 0, 0], contacts: 0, ctrl: { th: 0, st: 0, hb: 0 }, braking: false, sleep: false, idle: true }; }
 function syncGhost(v, st) {
   const g = v.ghost || (v.ghost = makeGhost(v));
   g.pos.fromArray(st.p); g.q.set(st.q[0], st.q[1], st.q[2], st.q[3]).normalize(); g.vel.fromArray(st.v); g.w.fromArray(st.w); g.steer = st.s;
@@ -1266,7 +1413,7 @@ let lastInfoStr = '', lastInfoAt = 0, lastFoot = null, lastGun = null, burst = 0
 function publish(force) {
   if (!net) return;
   const now = performance.now();
-  const info = { n: me.name, c: me.color, sc: me.score, s: me.seat ? { v: me.seat.v, k: me.seat.k, t: me.seat.t } : null, h: me.hits };
+  const info = { n: me.name, c: me.color, sc: me.score, s: me.seat ? { v: me.seat.v, k: me.seat.k, t: me.seat.t } : null, h: me.hits, pe: me.props };
   const is = JSON.stringify(info);
   if (is !== lastInfoStr || now - lastInfoAt > 3000) { lastInfoStr = is; lastInfoAt = now; if (net.info) net.info(info); else net.presence(info).catch(() => { }); }
   if (!net.fast || now - lastPub < 15) return;
@@ -1310,9 +1457,9 @@ function updateRemotes(dt) {
   for (const rp of remotes.values()) {
     const f = rp.fig;
     if (rp.seat) {
-      const v = vehicles[rp.seat.v], anchor = rp.seat.k === 'd' ? v.mesh.seatD : v.mesh.gunSpot;
+      const v = vehicles[rp.seat.v], anchor = v.mesh.seats[rp.seat.k];
       if (f.g.parent !== anchor) { if (f.g.parent) f.g.parent.remove(f.g); anchor.add(f.g); f.g.position.set(0, 0, 0); f.g.rotation.set(0, 0, 0); }
-      posePerson(f, rp.seat.k === 'd' ? 'sit' : 'gun', 0, 0);
+      posePerson(f, rp.seat.k === 'g' ? 'gun' : rp.seat.k === 'p' ? 'ride' : 'sit', 0, 0);
       rp.pos.copy(v.rpos);
     } else if (rp.tpos) {
       if (f.g.parent !== scene) { if (f.g.parent) f.g.parent.remove(f.g); scene.add(f.g); f.g.rotation.set(0, 0, 0); rp.pos.copy(rp.tpos); }
@@ -1341,13 +1488,14 @@ function resetWorld() {
   for (const k of [...remotes.keys()]) removeRemote(k);
   vehicles.forEach((v, i) => {
     const [x, z, yaw] = SPAWNS[i];
-    v.pos.set(x, H(x, z) + 1.05, z); v.q.setFromAxisAngle(_ya, yaw); v.vel.set(0, 0, 0); v.w.set(0, 0, 0); v.prevVel.set(0, 0, 0);
+    v.pos.set(x, H(x, z) + (v.T.key === 'coupe' ? 0.75 : 1.05), z); v.q.setFromAxisAngle(_ya, yaw); v.vel.set(0, 0, 0); v.w.set(0, 0, 0); v.prevVel.set(0, 0, 0);
     v.ghost = null;
     v.rpos.copy(v.pos); v.rq.copy(v.q); v.prevPos.copy(v.pos); v.prevQ.copy(v.q); v.errP.set(0, 0, 0); v.errV.set(0, 0, 0); v.errQ.identity();
     Object.assign(v, { lastTs: -Infinity, netAt: 0, myEpoch: null, maxEpoch: 0, net: null, ownerPeer: null, mode: 'orphan', sleep: false, sleepT: 0, ctrl: { th: 0, st: 0, hb: 0 }, heat: 0, spin: 0, over: false, tYaw: 0, steer: 0 });
   });
   for (const t of TARGETS) { t.down = false; if (t.kind === 'drone') t.g.visible = true; }
-  me.score = 0; me.hits = []; me.vy = 0;
+  me.score = 0; me.hits = []; me.vy = 0; me.props = []; me.kx = me.kz = 0;
+  for (const pr of PROPS) { pr.alive = true; pr.hp = PROP_KIND[pr.kind].hp; pr.obj.visible = true; }
   me.pos.set((Math.random() - 0.5) * 4, 0, (Math.random() - 0.5) * 3); me.pos.y = H(me.pos.x, me.pos.z);
   renderRoster(); setStatus();
 }
@@ -1688,7 +1836,7 @@ function setStatus() {
 function renderRoster() {
   const list = [{ name: me.name, color: me.color, score: me.score, seat: me.seat, me: true }, ...[...remotes.values()].map(r => ({ name: r.name, color: r.color, score: r.score, seat: r.seat }))];
   list.sort((a, b) => b.score - a.score);
-  $('roster').innerHTML = list.map(p => `<div><i style="background:${okColor(p.color)}"></i><span>${esc(p.name)}${p.me ? ' (you)' : ''}</span><em>${p.seat ? (p.seat.k === 'd' ? 'driving' : 'on gun') + ' ' + (p.seat.v + 1) : 'on foot'}</em><strong>${p.score | 0}</strong></div>`).join('');
+  $('roster').innerHTML = list.map(p => `<div><i style="background:${okColor(p.color)}"></i><span>${esc(p.name)}${p.me ? ' (you)' : ''}</span><em>${p.seat ? ({ d: 'driving', g: 'on gun', p: 'riding' })[p.seat.k] + ' ' + (p.seat.v + 1) : 'on foot'}</em><strong>${p.score | 0}</strong></div>`).join('');
 }
 let toastT = 0;
 function toast(s) { const t = $('toast'); t.textContent = s; t.style.opacity = 1; clearTimeout(toastT); toastT = setTimeout(() => t.style.opacity = 0, 1300); }
@@ -1696,11 +1844,12 @@ let hudKey = '';
 function updateHud() {
   const v = myVeh();
   let hint;
-  if (!v) { const s = nearestSeat(); hint = s ? `<kbd>E</kbd> get in buggy ${s.v + 1} as ${s.k === 'd' ? 'driver' : 'gunner'}` : 'WASD move <kbd>Shift</kbd> sprint <kbd>Space</kbd> jump, walk up to a buggy'; }
-  else if (me.seat.k === 'd') hint = '<kbd>W</kbd><kbd>S</kbd> gas/brake <kbd>A</kbd><kbd>D</kbd> steer <kbd>Space</kbd> handbrake <kbd>Q</kbd> to gun <kbd>E</kbd> out <kbd>R</kbd> flip';
+  if (!v) { const s = nearestSeat(); hint = s ? `<kbd>E</kbd> get in the ${vehicles[s.v].T.name} as ${SEAT_NAME[s.k]}` : 'WASD move <kbd>Shift</kbd> sprint <kbd>Space</kbd> jump, walk up to a vehicle'; }
+  else if (me.seat.k === 'd') hint = '<kbd>W</kbd><kbd>S</kbd> gas/brake <kbd>A</kbd><kbd>D</kbd> steer <kbd>Space</kbd> handbrake <kbd>Q</kbd> ' + (v.T.gun ? 'to gun' : 'to passenger seat') + ' <kbd>E</kbd> out <kbd>R</kbd> flip';
+  else if (me.seat.k === 'p') hint = 'Mouse look around <kbd>Q</kbd> to driver seat <kbd>E</kbd> out';
   else hint = 'Hold <kbd>Left click</kbd> fire <kbd>Right click</kbd> zoom <kbd>Q</kbd> to driver seat <kbd>E</kbd> out';
   let seats = '';
-  if (v) { const d = seatOcc(v.id, 'd'), g = seatOcc(v.id, 'g'); seats = `<div class="${me.seat.k === 'd' ? 'me' : ''}">1 Driver: ${d ? esc(d.name) : 'empty'}</div><div class="${me.seat.k === 'g' ? 'me' : ''}">2 Gun: ${g ? esc(g.name) : 'empty'}</div>`; }
+  if (v) seats = v.T.seats.map((k, i) => { const o = seatOcc(v.id, k); return `<div class="${me.seat.k === k ? 'me' : ''}">${i + 1} ${({ d: 'Driver', g: 'Gun', p: 'Passenger' })[k]}: ${o ? esc(o.name) : 'empty'}</div>`; }).join('');
   const key = hint + seats;
   if (key !== hudKey) { hudKey = key; $('hint').innerHTML = hint; $('seats').innerHTML = seats; }
   $('cross').style.display = v && me.seat.k === 'g' ? 'block' : 'none';
@@ -1715,7 +1864,7 @@ function updateHud() {
 function updateLabels() {
   for (const rp of remotes.values()) {
     const el = rp.label;
-    _a.copy(rp.seat ? vehicles[rp.seat.v].rpos : rp.pos); _a.y += rp.seat ? (rp.seat.k === 'd' ? 2.3 : 2.9) : 2.25;
+    _a.copy(rp.seat ? vehicles[rp.seat.v].rpos : rp.pos); _a.y += rp.seat ? (vehicles[rp.seat.v].T.label[rp.seat.k] || 2.3) : 2.25;
     _a.project(camera);
     const mine = me.seat && rp.seat && rp.seat.v === me.seat.v;
     const vis = !mine && _a.z < 1 && Math.abs(_a.x) < 1.1 && Math.abs(_a.y) < 1.1 && camera.position.distanceTo(rp.pos) < 160;
@@ -1760,12 +1909,13 @@ function step(dt, now, raw) {
   if (started) updateGuns(dt);
   rams();
   updateTargets(dt, now);
+  updateProps(now);
   updateEffects(dt);
   updateCamera(dt, now);
   if (started) { updateHud(); updateLabels(); updateAudio(); publish(false); }
   secT += dt; if (secT > 0.5) { secT = 0; checkSeat(); adoptOrphans(now); }
 }
-window.__ratel = { NETSTAT, SOLIDS, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H };
+window.__ratel = { NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H };
 
 /* ================= start ================= */
 const sw = $('sw');

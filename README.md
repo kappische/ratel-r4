@@ -4,9 +4,19 @@ A small multiplayer desert buggy game built with Three.js. Drive an armed off-ro
 
 **Play:** https://kappische.github.io/ratel-r4/
 
+## Vehicles
+
+- **Ratel R4**: the rotary-gun buggy (driver + gunner), long-travel suspension, all-wheel drive. Four of them on the map.
+- **Vesper GT**: an original light-blue two-seat sports coupe (driver + passenger), low and stiff, rear-wheel drive, quicker and grippier on smooth ground but easy to beach on big bumps.
+
+## Destruction
+
+Red and blue fuel drums explode when shot (3 hits) or rammed; blasts throw nearby vehicles and players, knock over targets and set off drums close by. Crates splinter when shot or rammed. Cacti stop you at low speed but snap if you hit them hard. Everything respawns after a while and breakage is shared between all players.
+
 ## How to play
 
 - **On foot:** WASD move, Shift sprint, Space jump, E get into the nearest free seat
+- **Passenger:** mouse to look around
 - **Driver:** W/S gas and brake, A/D steer, Space handbrake, R flip upright
 - **Gunner:** mouse aim, hold left click to spin up and fire, right click to zoom
 - **Anywhere:** Q swaps seats, E gets out, M mutes
@@ -31,7 +41,7 @@ For a dedicated relay quota, sign up for a free Metered Open Relay account and p
 
 ## Models
 
-Every 3D model (the buggy, wheels, rotary gun, drivers, rocks, cacti, props, targets and drone) is built from scratch by a Blender Python script, `tools/make_assets.py`, which exports `models/assets.glb`. To rebuild them: `pip install bpy` then `python3 tools/make_assets.py models/assets.glb`. If the model file is missing, the game falls back to simple built-in shapes.
+Every 3D model (the buggy, the Vesper GT, wheels, rotary gun, drivers, rocks, cacti, props, targets and drone) is built from scratch by a Blender Python script, `tools/make_assets.py`, which exports `models/assets.glb`. To rebuild them: `pip install bpy` then `python3 tools/make_assets.py models/assets.glb`. If the model file is missing, the game falls back to simple built-in shapes.
 
 ## Running it yourself
 

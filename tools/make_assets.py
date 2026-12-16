@@ -420,5 +420,92 @@ ro.box((0.62, 0.012, 0.07), (0, 0, 0), PROP, rot=(0.25, 0, 0), bevel=0.005)
 ro.cyl(0.04, 0.04, 0.05, (0, 0, 0), STEEL, seg=10)
 ro.done()
 
+
+# ---------------- Vesper GT coupe (original design) ----------------
+CPAINT = mat('CoupePaint', '#8ec9ea', 0.32, 0.35)
+GLASS = mat('Glass', '#18222c', 0.08, 0.3)
+CAL = mat('Caliper', '#c8352b', 0.4, 0.3)
+def superring(cx, yb, yt, hw, z, n=28, e=3.2):
+    yc, b = (yb + yt) / 2, (yt - yb) / 2
+    pts = []
+    for i in range(n):
+        a = i / n * 2 * PI
+        c, s_ = math.cos(a), math.sin(a)
+        x = hw * math.copysign(abs(c) ** (2 / e), c); y = yc + b * math.copysign(abs(s_) ** (2 / e), s_)
+        pts.append((cx + x, y, z))
+    return pts
+def loft(p, rings, m):
+    n = len(rings[0]); verts = [v for r in rings for v in r]; faces = []
+    for j in range(len(rings) - 1):
+        for i in range(n):
+            i2 = (i + 1) % n
+            faces.append((j * n + i, j * n + i2, (j + 1) * n + i2, (j + 1) * n + i))
+    faces.append(tuple(range(n - 1, -1, -1))); last = (len(rings) - 1) * n; faces.append(tuple(last + i for i in range(n)))
+    return p.raw(verts, faces, m)
+def interp(keys, z):
+    keys = sorted(keys)
+    if z <= keys[0][0]: return keys[0][1:]
+    if z >= keys[-1][0]: return keys[-1][1:]
+    for a, b in zip(keys, keys[1:]):
+        if a[0] <= z <= b[0]:
+            t = (z - a[0]) / (b[0] - a[0]); t = t * t * (3 - 2 * t)
+            return tuple(av + (bv - av) * t for av, bv in zip(a[1:], b[1:]))
+WZ, WR, WY = 1.25, 0.45, -0.15   # axle z, arch radius, wheel centre height
+cb = Part('CoupeBody', 34)
+# body stations: (z, half width, bottom, top)
+BK = [(-2.12, 0.72, -0.22, 0.16), (-2.0, 0.84, -0.28, 0.25), (-1.7, 0.92, -0.3, 0.3), (-1.2, 0.93, -0.3, 0.29), (-0.6, 0.88, -0.3, 0.26),
+      (0.2, 0.87, -0.3, 0.25), (0.7, 0.88, -0.3, 0.22), (1.2, 0.89, -0.3, 0.16), (1.7, 0.86, -0.29, 0.1), (2.0, 0.76, -0.27, 0.03), (2.16, 0.56, -0.22, -0.04)]
+rings = []
+z = -2.12
+while z <= 2.16 + 1e-6:
+    hw, yb, yt = interp(BK, z)
+    for az in (WZ, -WZ):
+        dz = z - az
+        if abs(dz) < WR: yb = max(yb, WY + math.sqrt(WR * WR - dz * dz) * 0.92)
+    rings.append(superring(0, yb, yt, hw, z)); z += 0.06
+loft(cb, rings, CPAINT)
+for az in (WZ, -WZ): cb.box((1.1, 0.34, 0.95), (0, -0.1, az), DARK, bevel=0.05)
+cb.box((1.5, 0.08, 3.6), (0, -0.28, 0), DARK, bevel=0.03)
+# glass cabin + painted roof
+CK = [(-1.02, 0.66, 0.30), (-0.85, 0.64, 0.58), (-0.5, 0.62, 0.68), (-0.1, 0.62, 0.70), (0.2, 0.64, 0.64), (0.62, 0.72, 0.27)]
+crings = []
+z = -1.02
+while z <= 0.62 + 1e-6:
+    hw, yt = interp([(k[0], k[1], k[2]) for k in CK], z)
+    crings.append(superring(0, 0.18, yt, hw, z, 24, 3.6)); z += 0.05
+loft(cb, crings, GLASS)
+cb.box((1.08, 0.045, 0.78), (0, 0.705, -0.32), CPAINT, bevel=0.02)
+for s in (1, -1):
+    cb.box((0.03, 0.3, 0.02), (s * 0.885, 0.0, -0.15), DARK)
+    cb.box((0.06, 0.16, 0.42), (s * 0.9, 0.02, -0.78), DARK, bevel=0.02)
+    for k in range(3): cb.box((0.02, 0.02, 0.38), (s * 0.935, -0.03 + k * 0.05, -0.78), STEEL)
+    cb.tube((s * 0.66, 0.3, 0.48), (s * 0.84, 0.34, 0.5), 0.018, DARK, 6)
+    cb.box((0.13, 0.08, 0.1), (s * 0.88, 0.35, 0.5), CPAINT, bevel=0.03)
+    cb.box((0.3, 0.045, 0.06), (s * 0.55, 0.05, 2.02), LAMP, rot=(0, s * 0.35, 0), bevel=0.012)
+    cb.box((0.32, 0.07, 0.07), (s * 0.55, 0.05, 2.0), DARK, rot=(0, s * 0.35, 0), bevel=0.015)
+cb.box((0.95, 0.16, 0.08), (0, -0.16, 2.08), DARK, bevel=0.04)
+for k in range(4): cb.box((0.9, 0.012, 0.02), (0, -0.21 + k * 0.035, 2.12), STEEL)
+cb.box((1.4, 0.06, 0.04), (0, 0.13, -2.1), TAIL, bevel=0.012)
+cb.box((1.2, 0.12, 0.12), (0, -0.22, -2.04), DARK, bevel=0.03)
+for x in (-0.12, 0.12): cb.cyl(0.05, 0.05, 0.16, (x, -0.2, -2.08), STEEL, rot=(PI / 2, 0, 0), seg=14)
+for k in range(5): cb.box((0.7, 0.012, 0.05), (0, 0.305, -1.35 - k * 0.1), DARK)
+for s in (1, -1): cb.box((0.05, 0.26, 0.12), (s * 0.55, 0.42, -1.78), DARK, rot=(-0.2, 0, 0), bevel=0.015)
+cb.box((1.55, 0.04, 0.3), (0, 0.56, -1.82), DARK, rot=(0.08, 0, 0), bevel=0.015)
+for s in (1, -1): cb.box((0.02, 0.14, 0.34), (s * 0.78, 0.55, -1.82), DARK)
+cb.done()
+cw = Part('CoupeWheel', 40)
+cprof = [(-0.13, 0.25), (-0.135, 0.29), (-0.125, 0.33), (-0.1, 0.345), (0.1, 0.345), (0.125, 0.33), (0.135, 0.29), (0.13, 0.25), (0.0, 0.245)]
+cw.revolve(cprof, RUBBER, 36)
+cw.cyl(0.25, 0.25, 0.2, (0, 0, 0), RIM, rot=(0, 0, PI / 2), seg=28)
+cw.cyl(0.2, 0.2, 0.22, (0, 0, 0), DARK, rot=(0, 0, PI / 2), seg=24)
+for i in range(5):
+    a = i / 5 * 2 * PI
+    cw.box((0.06, 0.2, 0.05), (0.09, 0.11 * math.cos(a), 0.11 * math.sin(a)), RIM, rot=(a, 0, 0), bevel=0.012)
+    cw.box((0.06, 0.2, 0.05), (-0.09, 0.11 * math.cos(a), 0.11 * math.sin(a)), RIM, rot=(a, 0, 0), bevel=0.012)
+cw.cyl(0.05, 0.05, 0.23, (0, 0, 0), STEEL, rot=(0, 0, PI / 2), seg=12)
+cw.cyl(0.17, 0.17, 0.02, (0, 0, 0), STEEL, rot=(0, 0, PI / 2), seg=24)
+cw.box((0.05, 0.1, 0.12), (0, 0.16, 0.04), CAL, bevel=0.015)
+cw.done()
+
 bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', export_apply=True, export_yup=True, export_materials='EXPORT')
 print('EXPORTED', OUT, [o.name for o in bpy.data.objects])
