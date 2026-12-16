@@ -35,6 +35,14 @@ Touch controls appear automatically (landscape works best; FULL goes fullscreen 
 - **Drag anywhere else on the screen:** look around and aim. Works at the same time as the stick and buttons.
 - **Buttons:** JUMP / BRAKE / FIRE (changes with your seat), GET IN / OUT, GUN / SEAT / DRIVE to swap seats, FLIP (driver) or ZOOM (gunner), and SND to mute.
 
+## Performance
+
+- **Auto quality:** the game measures your display's refresh rate when it loads, then adjusts resolution, bloom and shadow size to hold it (up to 144 fps, so 120 fps on a 120 Hz screen). It steps down quickly when frames are missed and creeps back up when there is headroom.
+- **F3** (or the backtick key) shows a frame-rate readout: fps, frame time, quality level, render scale and the detected refresh rate. Add `?fps` to the URL to show it from the start.
+- **G** switches to fixed quality and cycles through the levels, from 0 (sharpest, with bloom) to 5 (fastest); after level 5 it goes back to auto. Add `?q=0` … `?q=5` to the URL to pin a level.
+- **Draw batching:** rocks, props, cacti, targets and vehicle parts that share a model and material are drawn as one instanced batch. Anything off-screen, and too far away to cast a shadow into view, is skipped. That cut draw calls from about 700 to about 200 per frame.
+- **Terrain tiles:** the ground is split into 16 tiles that share one set of vertex buffers, so tiles behind the camera are skipped. Shadows use cheaper 4-tap filtering.
+
 ## Multiplayer
 
 The opening screen is a public lobby listing every running game. Create a game and your browser hosts it; others join from the list, by its five-character code, or through the invite link shown in the top-right corner while you play.

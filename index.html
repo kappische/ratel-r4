@@ -79,7 +79,7 @@ button:focus-visible,.sw button:focus-visible{outline:3px solid #fff;outline-off
     <div><b>Driver</b><span>W/S gas and brake, A/D steer, Space handbrake, R flip upright</span></div>
     <div><b>Gunner</b><span>Mouse aim, hold left click to spin up and fire</span></div>
   </div>
-  <p class="small">Q swaps seats, E gets out, M mutes. Click the view to capture the mouse; Esc frees it. On a phone or tablet: left stick moves or drives, drag anywhere on the right to look and aim, buttons on the right do the rest. Landscape works best.</p>
+  <p class="small">Q swaps seats, E gets out, M mutes, F3 shows the frame rate, G cycles graphics quality (auto by default). Click the view to capture the mouse; Esc frees it. On a phone or tablet: left stick moves or drives, drag anywhere on the right to look and aim, buttons on the right do the rest. Landscape works best.</p>
 </div></div>
 
 <style>
@@ -116,6 +116,7 @@ button:focus-visible,.sw button:focus-visible{outline:3px solid #fff;outline-off
 #cross::before{left:16px;top:0;width:2px;height:34px}
 #cross::after{top:16px;left:0;height:2px;width:34px}
 #cross.hit::before,#cross.hit::after{background:var(--acc)}
+#fps{left:50%;transform:translateX(-50%);top:4px;font:600 12px ui-monospace,Menlo,monospace;color:#fff;background:rgba(0,0,0,.45);border-radius:6px;padding:2px 8px;display:none;white-space:pre}
 #toast{top:18%;left:50%;transform:translateX(-50%);font-size:30px;font-weight:800;color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.6);opacity:0;transition:opacity .25s}
 #lock{top:50%;left:50%;transform:translate(-50%,60px);font-size:14px;color:#fff;background:var(--panel);border-radius:999px;padding:4px 12px;display:none}
 #labels{position:fixed;inset:0;pointer-events:none;z-index:4;overflow:hidden}
@@ -154,6 +155,7 @@ body.touch #seats>div{white-space:nowrap}
 <div class="hud pane" id="tr" hidden><div id="codebox">Code <b id="code"></b></div><button id="copy" type="button">Copy invite link</button><div id="linkout"></div></div>
 <div class="hud" id="cross"></div>
 <div class="hud" id="toast"></div>
+<div class="hud" id="fps"></div>
 <div class="hud" id="lock">Click to capture the mouse</div>
 <div class="hud" id="seats"></div>
 <div class="hud" id="gauge" style="display:none"><div id="spd"></div><div id="gunbox"><div class="bar"><i id="heat"></i></div><div id="gunlbl">Barrel heat</div></div></div>
@@ -194,6 +196,46 @@ const r2 = x => Math.round(x * 100) / 100, r4 = x => Math.round(x * 10000) / 100
 function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const R = rng(4242), rr = (a, b) => a + R() * (b - a);
 const $ = id => document.getElementById(id);
+
+/* ================= draw batching =================
+   Meshes handed to instancify() stay in the scene as invisible stand-ins (moved to a layer the camera never renders),
+   so all game code keeps moving/hiding them as before. Each frame their world matrices are copied into one
+   InstancedMesh per (geometry, material, shadow) combination, which turns hundreds of draw calls into a few dozen. */
+const INST_LAYER = 30, POOLS = new Map(), POOL_LIST = [];
+function instancify(root) {
+  root.traverse(m => {
+    if (!m.isMesh || m.isInstancedMesh || Array.isArray(m.material) || m.material.transparent || m.userData.noInst) return;
+    const key = m.geometry.uuid + '|' + m.material.uuid + '|' + (m.castShadow ? 1 : 0) + (m.receiveShadow ? 1 : 0);
+    let P = POOLS.get(key);
+    if (!P) { P = { geo: m.geometry, mat: m.material, cast: m.castShadow, recv: m.receiveShadow, items: [], im: null }; POOLS.set(key, P); POOL_LIST.push(P); }
+    P.items.push(m); m.layers.set(INST_LAYER);
+  });
+}
+function buildPools(scene) {
+  for (let i = POOL_LIST.length - 1; i >= 0; i--) { const P = POOL_LIST[i]; if (P.items.length < 2) { for (const m of P.items) m.layers.set(0); POOL_LIST.splice(i, 1); } }
+  for (const P of POOL_LIST) {
+    if (P.im) continue;
+    const im = new THREE.InstancedMesh(P.geo, P.mat, P.items.length);
+    im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.castShadow = P.cast; im.receiveShadow = P.recv; im.frustumCulled = false; im.count = 0;
+    P.im = im; scene.add(im);
+  }
+}
+function shown(o) { for (; o; o = o.parent) { if (!o.visible) return false; if (o.isScene) return true; } return false; }
+const _frus = new THREE.Frustum(), _pm = new THREE.Matrix4(), _bs = new THREE.Sphere();
+function syncPools(camera, shadowAt) {
+  // keep an instance if the camera can see it, or if it is close enough to throw a shadow into view
+  _pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); _frus.setFromProjectionMatrix(_pm);
+  for (const P of POOL_LIST) {
+    const a = P.im.instanceMatrix.array, gs = P.geo.boundingSphere || (P.geo.computeBoundingSphere(), P.geo.boundingSphere); let n = 0;
+    for (const m of P.items) {
+      if (!shown(m)) continue;
+      _bs.copy(gs).applyMatrix4(m.matrixWorld);
+      if (!_frus.intersectsSphere(_bs) && !(P.cast && Math.hypot(_bs.center.x - shadowAt.x, _bs.center.z - shadowAt.z) < 80 + _bs.radius)) continue;
+      a.set(m.matrixWorld.elements, n * 16); n++;
+    }
+    P.im.count = n; if (n) { P.im.instanceMatrix.clearUpdateRanges(); P.im.instanceMatrix.addUpdateRange(0, n * 16); P.im.instanceMatrix.needsUpdate = true; }
+  }
+}
 
 /* ================= terrain ================= */
 const RAMPS = [
@@ -242,8 +284,8 @@ function groundNormal(x, z, out) { const e = 0.2; return out.set(H(x - e, z) - H
 /* ================= renderer ================= */
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog('#f2c28f', 90, 440);
@@ -287,12 +329,17 @@ function asset(name) {
 function recolor(obj, name, m) { obj.traverse(o => { if (o.isMesh && o.material && o.material.name === name) o.material = m; }); return obj; }
 const BX = (w, h, d) => new THREE.BoxGeometry(w, h, d);
 const CY = (a, b, h, s = 12) => new THREE.CylinderGeometry(a, b, h, s);
+// cached versions for geometry that is used as-is, so identical parts share one geometry and batch together
+const GEO_CACHE = new Map(), geoKey = (t, a) => t + a.join(',');
+const CYc = (...a) => { const k = geoKey('c', a); let g = GEO_CACHE.get(k); if (!g) GEO_CACHE.set(k, g = CY(...a)); return g; };
+const BXc = (...a) => { const k = geoKey('b', a); let g = GEO_CACHE.get(k); if (!g) GEO_CACHE.set(k, g = BX(...a)); return g; };
 function add(parent, geo, m, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, shadow = true) {
   const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.rotation.set(rx, ry, rz);
   if (shadow) { o.castShadow = true; o.receiveShadow = true; } parent.add(o); return o;
 }
 const _ya = new V3(0, 1, 0), _st = new V3();
-function tubeBetween(parent, a, b, r, m) { const o = add(parent, CY(r, r, 1, 8), m); setTube(o, a, b); return o; }
+const TUBE_GEO = new Map();
+function tubeBetween(parent, a, b, r, m) { let g = TUBE_GEO.get(r); if (!g) TUBE_GEO.set(r, g = CY(r, r, 1, 8)); const o = add(parent, g, m); setTube(o, a, b); return o; }
 function setTube(o, a, b) { _st.subVectors(b, a); const len = Math.max(_st.length(), 1e-4); o.scale.y = len; o.position.copy(a).addScaledVector(_st, 0.5); o.quaternion.setFromUnitVectors(_ya, _st.multiplyScalar(1 / len)); }
 function mergeGeos(list) {
   let n = 0; const parts = list.map(g => { const ng = g.index ? g.toNonIndexed() : g; n += ng.attributes.position.count; return ng; });
@@ -360,10 +407,21 @@ ${trail ? 'diffuseColor.a *= 1.0 - smoothstep(45.0, 75.0, uTime - vBirth);' : ''
   const nrm = mk((x, y) => { const hx = hf[y * N + (x + 1) % N] - hf[y * N + (x + N - 1) % N], hy = hf[((y + 1) % N) * N + x] - hf[((y + N - 1) % N) * N + x]; const nx = -hx * 1.2, ny = -hy * 1.2, l = Math.hypot(nx, ny, 1); return [(nx / l * 0.5 + 0.5) * 255, (ny / l * 0.5 + 0.5) * 255, (1 / l * 0.5 + 0.5) * 255]; });
   const sandMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: detail, normalMap: nrm, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.95 });
   patchSand(sandMat, false); SAND.detail = detail; SAND.nrm = nrm;
-  const m = new THREE.Mesh(g, sandMat);
-  m.receiveShadow = true; scene.add(m);
+  // 4x4 tiles sharing one set of vertex buffers: each tile only re-indexes its cells, so tiles behind the camera are culled
+  const idx = g.index.array, T = 4, cells = 400 / T, box = new THREE.Box3(), v = new V3();
+  for (let ty = 0; ty < T; ty++) for (let tx = 0; tx < T; tx++) {
+    const sub = new Uint32Array(cells * cells * 6); let o = 0; box.makeEmpty();
+    for (let iy = ty * cells; iy < (ty + 1) * cells; iy++) for (let ix = tx * cells; ix < (tx + 1) * cells; ix++) {
+      const c = (iy * 400 + ix) * 6; for (let k = 0; k < 6; k++) { const vi = idx[c + k]; sub[o++] = vi; v.fromBufferAttribute(p, vi); box.expandByPoint(v); }
+    }
+    const tg = new THREE.BufferGeometry();
+    for (const n of ['position', 'normal', 'uv', 'color']) tg.setAttribute(n, g.getAttribute(n));
+    tg.setIndex(new THREE.BufferAttribute(sub, 1)); tg.boundingBox = box.clone(); tg.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const m = new THREE.Mesh(tg, sandMat); m.receiveShadow = true; m.userData.noInst = true; scene.add(m);
+  }
 }
 /* ---- ramps ---- */
+const STRIPE = { geo: BX(1, 0.05, 0.18), a: mkMat('#ffb11a'), b: mkMat('#2a2a2a') };
 for (const r of RAMPS) {
   const pos = [], nu = 8, P = (u, w, top) => { const x = r.x + u * r.dx + w * r.dz, z = r.z + u * r.dz - w * r.dx, b = baseH(x, z); return [x, top ? b + r.h * u / r.len : b - 0.4, z]; };
   const quad = (a, b, c, d) => pos.push(...a, ...c, ...b, ...a, ...d, ...c);
@@ -377,7 +435,7 @@ for (const r of RAMPS) {
   quad(P(r.len, -hw, 0), P(r.len, -hw, 1), P(r.len, hw, 1), P(r.len, hw, 0));
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
   const m = new THREE.Mesh(g, MT.ramp); m.castShadow = m.receiveShadow = true; scene.add(m);
-  for (let i = 1; i < nu; i += 2) { const s = add(scene, BX(r.w + 0.1, 0.05, 0.18), mkMat(i % 4 === 1 ? '#ffb11a' : '#2a2a2a'), 0, 0, 0, 0, r.a, 0, false); const pp = P(r.len * i / nu, 0, 1); s.position.set(pp[0], pp[1] + 0.03, pp[2]); s.rotation.set(0, 0, 0); s.lookAt(pp[0] + r.dx, pp[1] + r.h / r.len + 0.03, pp[2] + r.dz); }
+  for (let i = 1; i < nu; i += 2) { const s = add(scene, STRIPE.geo, i % 4 === 1 ? STRIPE.a : STRIPE.b, 0, 0, 0, 0, r.a, 0, false); s.scale.x = r.w + 0.1; const pp = P(r.len * i / nu, 0, 1); s.position.set(pp[0], pp[1] + 0.03, pp[2]); s.rotation.set(0, 0, 0); s.lookAt(pp[0] + r.dx, pp[1] + r.h / r.len + 0.03, pp[2] + r.dz); }
 }
 
 /* ---- props: rocks, barrels, scrub ---- */
@@ -400,10 +458,10 @@ function makeProp(kind, x, z, rot, opt = {}) {
   let solid;
   if (kind === 'drum') {
     const a = asset(opt.blue ? 'PropDrum2' : 'PropDrum');
-    if (a) obj.add(a); else { add(obj, CY(0.36, 0.36, 0.95, 14), mkMat(opt.blue ? '#2f5f7a' : '#b2392a', { roughness: 0.5, metalness: 0.4 }), 0, 0.47, 0); }
+    if (a) obj.add(a); else { add(obj, CYc(0.36, 0.36, 0.95, 14), mkMat(opt.blue ? '#2f5f7a' : '#b2392a', { roughness: 0.5, metalness: 0.4 }), 0, 0.47, 0); }
     solid = { c: new V3(x, y + 0.45, z), r: 0.52 };
   } else if (kind === 'crate') {
-    const a = asset('PropCrate'); if (a) obj.add(a); else add(obj, BX(1.1, 1.1, 1.1), MT.wood, 0, 0.55, 0);
+    const a = asset('PropCrate'); if (a) obj.add(a); else add(obj, BXc(1.1, 1.1, 1.1), MT.wood, 0, 0.55, 0);
     if (opt.stack) { const t = asset('PropCrate') || add(new THREE.Group(), BX(1.1, 1.1, 1.1), MT.wood, 0, 0.55, 0); t.scale.setScalar(0.72); t.position.set(0, 1.1, 0); t.rotation.y = 0.5; obj.add(t); }
     solid = opt.stack ? { c: new V3(x, y + 0.7, z), r: 0.85 } : { c: new V3(x, y + 0.55, z), r: 0.72 };
   } else {
@@ -457,9 +515,9 @@ for (let i = 0; i < 16; i++) {
   const hinge = new THREE.Group(); hinge.position.y = 0.3; g.add(hinge);
   if (ASSETS) { g.add(asset('TargetBase')); hinge.add(asset('TargetPlate')); }
   else {
-    add(g, BX(1.0, 0.3, 0.6), mkMat('#8c7a55', { roughness: 1 }), 0, 0.15, 0);
-    add(hinge, CY(0.05, 0.05, 1.3, 6), MT.tube, 0, 0.65, 0);
-    add(hinge, CY(0.62, 0.62, 0.06, 24), [MT.tube, new THREE.MeshStandardMaterial({ map: ringTex, roughness: 0.6 }), MT.tube], 0, 1.5, 0, PI / 2, 0, 0);
+    add(g, BXc(1.0, 0.3, 0.6), mkMat('#8c7a55', { roughness: 1 }), 0, 0.15, 0);
+    add(hinge, CYc(0.05, 0.05, 1.3, 6), MT.tube, 0, 0.65, 0);
+    add(hinge, CYc(0.62, 0.62, 0.06, 24), [MT.tube, new THREE.MeshStandardMaterial({ map: ringTex, roughness: 0.6 }), MT.tube], 0, 1.5, 0, PI / 2, 0, 0);
   }
   TARGETS.push({ id: TARGETS.length, kind: 'plate', g, hinge, c: new V3(x, y + 1.8, z), r: 0.75, down: false, downUntil: 0, pts: 1, fall: 0 });
 }
@@ -479,8 +537,8 @@ for (let i = 0; i < 5; i++) {
   const rotors = [];
   for (let k = 0; k < 4; k++) {
     const a = k * PI / 2 + PI / 4, ax = Math.cos(a) * 0.7, az = Math.sin(a) * 0.7;
-    add(g, BX(0.7, 0.05, 0.08), droneMat, ax / 2, 0.05, az / 2, 0, -a, 0);
-    const rt = add(g, CY(0.3, 0.3, 0.02, 14), new THREE.MeshBasicMaterial({ color: '#111', transparent: true, opacity: 0.35 }), ax, 0.12, az, 0, 0, 0, false); rotors.push(rt);
+    add(g, BXc(0.7, 0.05, 0.08), droneMat, ax / 2, 0.05, az / 2, 0, -a, 0);
+    const rt = add(g, CYc(0.3, 0.3, 0.02, 14), new THREE.MeshBasicMaterial({ color: '#111', transparent: true, opacity: 0.35 }), ax, 0.12, az, 0, 0, 0, false); rotors.push(rt);
   }
   TARGETS.push({ id: TARGETS.length, kind: 'drone', g, rotors, c: new V3(), r: 0.95, down: false, downUntil: 0, pts: 3,
     cx: rr(-100, 100), cz: rr(-100, 100), R: rr(16, 34), alt: rr(7, 12), w: rr(0.16, 0.3) * (R() < 0.5 ? -1 : 1), ph: rr(0, 6.28) });
@@ -496,13 +554,13 @@ function buildPerson(color) {
     return { g, lL: limb('P_LegL', 0.12, 0.92), lR: limb('P_LegR', -0.12, 0.92), aL: limb('P_ArmL', 0.31, 1.44), aR: limb('P_ArmR', -0.31, 1.44), color };
   }
   const g = new THREE.Group(), suit = mkMat(color, { roughness: 0.75 }), dk = mkMat('#3a3430', { roughness: 0.9 });
-  const leg = s => { const p = new THREE.Group(); p.position.set(s * 0.12, 0.92, 0); g.add(p); add(p, BX(0.17, 0.82, 0.19), dk, 0, -0.41, 0); add(p, BX(0.19, 0.12, 0.3), MT.dark, 0, -0.86, 0.04); return p; };
-  const arm = s => { const p = new THREE.Group(); p.position.set(s * 0.31, 1.44, 0); g.add(p); add(p, BX(0.13, 0.6, 0.14), suit, 0, -0.3, 0); add(p, BX(0.12, 0.12, 0.12), MT.dark, 0, -0.62, 0); return p; };
+  const leg = s => { const p = new THREE.Group(); p.position.set(s * 0.12, 0.92, 0); g.add(p); add(p, BXc(0.17, 0.82, 0.19), dk, 0, -0.41, 0); add(p, BXc(0.19, 0.12, 0.3), MT.dark, 0, -0.86, 0.04); return p; };
+  const arm = s => { const p = new THREE.Group(); p.position.set(s * 0.31, 1.44, 0); g.add(p); add(p, BXc(0.13, 0.6, 0.14), suit, 0, -0.3, 0); add(p, BXc(0.12, 0.12, 0.12), MT.dark, 0, -0.62, 0); return p; };
   const lL = leg(1), lR = leg(-1), aL = arm(1), aR = arm(-1);
-  add(g, BX(0.48, 0.6, 0.29), suit, 0, 1.22, 0);
-  add(g, BX(0.5, 0.3, 0.32), dk, 0, 1.3, 0.01);
+  add(g, BXc(0.48, 0.6, 0.29), suit, 0, 1.22, 0);
+  add(g, BXc(0.5, 0.3, 0.32), dk, 0, 1.3, 0.01);
   add(g, new THREE.SphereGeometry(0.18, 12, 9), suit, 0, 1.7, 0);
-  add(g, BX(0.27, 0.1, 0.06), MT.visor, 0, 1.71, 0.15);
+  add(g, BXc(0.27, 0.1, 0.06), MT.visor, 0, 1.71, 0.15);
   return { g, lL, lR, aL, aR, color };
 }
 function posePerson(p, mode, ph, amt) {
@@ -554,7 +612,7 @@ function buildBuggyGLB(paint) {
   const gunSpot = new THREE.Group(); gunSpot.position.set(0, -0.67, -0.72); tYaw.add(gunSpot);
   const seatD = new THREE.Group(); seatD.position.set(0.42, -0.62, 0.0); root.add(seatD);
   const ant = new THREE.Group(); ant.position.set(0.8, 0.48, -1.98); root.add(ant);
-  add(ant, CY(0.012, 0.02, 2.1, 5), MT.tube, 0, 1.05, 0, 0, 0, 0, false);
+  add(ant, CYc(0.012, 0.02, 2.1, 5), MT.tube, 0, 1.05, 0, 0, 0, 0, false);
   add(ant, new THREE.PlaneGeometry(0.42, 0.26), new THREE.MeshStandardMaterial({ color: paint, side: THREE.DoubleSide }), 0, 1.95, -0.22, 0, PI / 2, 0, false);
   const wheels = [];
   MOUNTS.forEach(m => {
@@ -562,7 +620,7 @@ function buildBuggyGLB(paint) {
     const hub = new THREE.Group(); steer.add(hub); const spin = new THREE.Group(); hub.add(spin);
     const wh = asset('Wheel'); if (m.x < 0) wh.rotation.y = PI; spin.add(wh);
     const strut = asset('Spring'); root.add(strut);
-    const arm = add(root, CY(0.04, 0.04, 1, 8), MT.tube), arm2 = add(root, CY(0.035, 0.035, 1, 8), MT.tube);
+    const arm = add(root, CYc(0.04, 0.04, 1, 8), MT.tube), arm2 = add(root, CYc(0.035, 0.035, 1, 8), MT.tube);
     wheels.push({ steer, hub, spin, strut, arm, arm2, sx: Math.sign(m.x), z: m.z });
   });
   return { root, tYaw, tPitch, barrels, bMat, muzzle, flash, gunSpot, seatD, seats: { d: seatD, g: gunSpot }, ant, wheels, tail };
@@ -571,17 +629,17 @@ function buildBuggy(paint) {
   if (ASSETS) return buildBuggyGLB(paint);
   const root = new THREE.Group(), P = mkMat(paint, { roughness: 0.5, metalness: 0.25 });
   const V = (x, y, z) => new V3(x, y, z);
-  add(root, BX(1.7, 0.5, 3.9), MT.dark, 0, -0.1, 0);
-  add(root, BX(0.12, 0.42, 2.2), P, 0.87, 0.12, 0.02); add(root, BX(0.12, 0.42, 2.2), P, -0.87, 0.12, 0.02);
-  add(root, BX(1.76, 0.32, 1.45), P, 0, 0.32, 1.33, 0.08);
-  add(root, BX(0.62, 0.13, 0.55), MT.dark, 0, 0.53, 1.18, 0.08);
-  add(root, BX(1.62, 0.44, 0.1), MT.dark, 0, 0.1, 2.07);
-  for (let i = -2; i <= 2; i++) add(root, BX(0.07, 0.3, 0.05), MT.tube, i * 0.26, 0.12, 2.13);
-  add(root, BX(1.4, 0.08, 0.6), MT.tube, 0, -0.32, 1.95, -0.5);
-  for (const s of [-1, 1]) { add(root, CY(0.15, 0.17, 0.1, 14), MT.tube, s * 0.62, 0.34, 2.06, PI / 2); add(root, CY(0.12, 0.12, 0.1, 14), MT.lamp, s * 0.62, 0.34, 2.1, PI / 2, 0, 0, false); }
-  for (const [x, z] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { add(root, BX(0.58, 0.07, 1.15), P, x * 1.05, 0.3, z * 1.45); add(root, BX(0.58, 0.07, 0.4), P, x * 1.05, 0.18, z * 1.45 + z * 0.72, z * -0.7); add(root, BX(0.58, 0.07, 0.4), P, x * 1.05, 0.18, z * 1.45 - z * 0.72, z * 0.7); }
-  for (const s of [1, -1]) { add(root, BX(0.52, 0.12, 0.52), MT.seat, s * 0.42, 0.2, 0.05); add(root, BX(0.52, 0.62, 0.12), MT.seat, s * 0.42, 0.5, -0.24, -0.14); }
-  add(root, BX(1.6, 0.26, 0.26), MT.dark, 0, 0.47, 0.64);
+  add(root, BXc(1.7, 0.5, 3.9), MT.dark, 0, -0.1, 0);
+  add(root, BXc(0.12, 0.42, 2.2), P, 0.87, 0.12, 0.02); add(root, BXc(0.12, 0.42, 2.2), P, -0.87, 0.12, 0.02);
+  add(root, BXc(1.76, 0.32, 1.45), P, 0, 0.32, 1.33, 0.08);
+  add(root, BXc(0.62, 0.13, 0.55), MT.dark, 0, 0.53, 1.18, 0.08);
+  add(root, BXc(1.62, 0.44, 0.1), MT.dark, 0, 0.1, 2.07);
+  for (let i = -2; i <= 2; i++) add(root, BXc(0.07, 0.3, 0.05), MT.tube, i * 0.26, 0.12, 2.13);
+  add(root, BXc(1.4, 0.08, 0.6), MT.tube, 0, -0.32, 1.95, -0.5);
+  for (const s of [-1, 1]) { add(root, CYc(0.15, 0.17, 0.1, 14), MT.tube, s * 0.62, 0.34, 2.06, PI / 2); add(root, CYc(0.12, 0.12, 0.1, 14), MT.lamp, s * 0.62, 0.34, 2.1, PI / 2, 0, 0, false); }
+  for (const [x, z] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { add(root, BXc(0.58, 0.07, 1.15), P, x * 1.05, 0.3, z * 1.45); add(root, BXc(0.58, 0.07, 0.4), P, x * 1.05, 0.18, z * 1.45 + z * 0.72, z * -0.7); add(root, BXc(0.58, 0.07, 0.4), P, x * 1.05, 0.18, z * 1.45 - z * 0.72, z * 0.7); }
+  for (const s of [1, -1]) { add(root, BXc(0.52, 0.12, 0.52), MT.seat, s * 0.42, 0.2, 0.05); add(root, BXc(0.52, 0.62, 0.12), MT.seat, s * 0.42, 0.5, -0.24, -0.14); }
+  add(root, BXc(1.6, 0.26, 0.26), MT.dark, 0, 0.47, 0.64);
   add(root, new THREE.TorusGeometry(0.17, 0.025, 6, 16), MT.tube, 0.42, 0.66, 0.46, -0.9);
   tubeBetween(root, V(0.42, 0.66, 0.46), V(0.42, 0.45, 0.7), 0.03, MT.tube);
   const cage = [[V(0.82, 0.3, 0.74), V(0.7, 1.36, 0.42)], [V(-0.82, 0.3, 0.74), V(-0.7, 1.36, 0.42)], [V(0.7, 1.36, 0.42), V(-0.7, 1.36, 0.42)],
@@ -589,32 +647,32 @@ function buildBuggy(paint) {
     [V(0.7, 1.36, 0.42), V(0.76, 1.42, -0.45)], [V(-0.7, 1.36, 0.42), V(-0.76, 1.42, -0.45)], [V(0.76, 1.42, -0.45), V(0.82, 0.38, -1.95)], [V(-0.76, 1.42, -0.45), V(-0.82, 0.38, -1.95)],
     [V(0.82, 0.3, 0.74), V(0.82, 0.3, -0.45)], [V(-0.82, 0.3, 0.74), V(-0.82, 0.3, -0.45)]];
   for (const [a, b] of cage) tubeBetween(root, a, b, 0.045, MT.tube);
-  add(root, BX(1.1, 0.1, 0.12), MT.tube, 0, 1.44, 0.4);
-  for (let i = 0; i < 4; i++) add(root, BX(0.18, 0.08, 0.04), MT.lamp, -0.39 + i * 0.26, 1.44, 0.47, 0, 0, 0, false);
-  add(root, BX(1.7, 0.08, 1.55), MT.dark, 0, 0.29, -1.25);
-  add(root, BX(0.08, 0.24, 1.55), P, 0.86, 0.42, -1.25); add(root, BX(0.08, 0.24, 1.55), P, -0.86, 0.42, -1.25);
-  add(root, BX(1.7, 0.34, 0.08), P, 0, 0.36, -2.03);
+  add(root, BXc(1.1, 0.1, 0.12), MT.tube, 0, 1.44, 0.4);
+  for (let i = 0; i < 4; i++) add(root, BXc(0.18, 0.08, 0.04), MT.lamp, -0.39 + i * 0.26, 1.44, 0.47, 0, 0, 0, false);
+  add(root, BXc(1.7, 0.08, 1.55), MT.dark, 0, 0.29, -1.25);
+  add(root, BXc(0.08, 0.24, 1.55), P, 0.86, 0.42, -1.25); add(root, BXc(0.08, 0.24, 1.55), P, -0.86, 0.42, -1.25);
+  add(root, BXc(1.7, 0.34, 0.08), P, 0, 0.36, -2.03);
   const tail = new THREE.MeshStandardMaterial({ color: '#5a0d0d', emissive: '#ff2a1a', emissiveIntensity: 0.4 });
-  add(root, BX(0.24, 0.1, 0.05), tail, 0.66, 0.4, -2.08, 0, 0, 0, false); add(root, BX(0.24, 0.1, 0.05), tail, -0.66, 0.4, -2.08, 0, 0, 0, false);
+  add(root, BXc(0.24, 0.1, 0.05), tail, 0.66, 0.4, -2.08, 0, 0, 0, false); add(root, BXc(0.24, 0.1, 0.05), tail, -0.66, 0.4, -2.08, 0, 0, 0, false);
   const spare = add(root, TIRE_GEO, MT.tire, 0, 0.22, -2.2, 0, PI / 2, 0); spare.scale.set(0.6, 0.82, 0.82);
   tubeBetween(root, V(-0.62, -0.18, -1.7), V(-0.55, -0.18, -2.15), 0.06, MT.gun);
-  add(root, CY(0.11, 0.14, 0.7, 10), MT.gun, 0, 0.65, -1.25);
+  add(root, CYc(0.11, 0.14, 0.7, 10), MT.gun, 0, 0.65, -1.25);
   // turret
   const tYaw = new THREE.Group(); tYaw.position.set(0, 0.98, -1.25); root.add(tYaw);
-  add(tYaw, CY(0.25, 0.25, 0.1, 16), MT.gun);
-  add(tYaw, BX(0.06, 0.4, 0.26), MT.gun, 0.2, 0.2, 0); add(tYaw, BX(0.06, 0.4, 0.26), MT.gun, -0.2, 0.2, 0);
+  add(tYaw, CYc(0.25, 0.25, 0.1, 16), MT.gun);
+  add(tYaw, BXc(0.06, 0.4, 0.26), MT.gun, 0.2, 0.2, 0); add(tYaw, BXc(0.06, 0.4, 0.26), MT.gun, -0.2, 0.2, 0);
   const tPitch = new THREE.Group(); tPitch.position.y = 0.33; tYaw.add(tPitch);
-  add(tPitch, BX(0.3, 0.3, 0.62), MT.gun, 0, 0, 0.04);
-  add(tPitch, BX(0.1, 0.06, 0.5), MT.tube, 0, 0.18, 0.02);
-  add(tPitch, BX(0.26, 0.3, 0.36), mkMat('#4b4a3a', { roughness: 0.7 }), -0.29, -0.06, -0.02);
+  add(tPitch, BXc(0.3, 0.3, 0.62), MT.gun, 0, 0, 0.04);
+  add(tPitch, BXc(0.1, 0.06, 0.5), MT.tube, 0, 0.18, 0.02);
+  add(tPitch, BXc(0.26, 0.3, 0.36), mkMat('#4b4a3a', { roughness: 0.7 }), -0.29, -0.06, -0.02);
   tubeBetween(tPitch, V(-0.16, 0.06, 0.05), V(-0.2, 0.1, -0.02), 0.04, MT.brass);
   for (const s of [1, -1]) tubeBetween(tPitch, V(s * 0.12, 0, -0.26), V(s * 0.12, 0, -0.45), 0.03, MT.tube);
   tubeBetween(tPitch, V(0.14, 0, -0.45), V(-0.14, 0, -0.45), 0.035, MT.dark);
-  add(tPitch, CY(0.12, 0.12, 0.2, 14), MT.gun, 0, 0.02, 0.42, PI / 2);
+  add(tPitch, CYc(0.12, 0.12, 0.2, 14), MT.gun, 0, 0.02, 0.42, PI / 2);
   const barrels = new THREE.Group(); barrels.position.set(0, 0.02, 0.5); tPitch.add(barrels);
   const bMat = mkMat('#2e3034', { metalness: 0.7, roughness: 0.35, emissive: '#ff3300', emissiveIntensity: 0 });
-  for (let i = 0; i < 3; i++) { const a = i / 3 * PI * 2; add(barrels, CY(0.032, 0.032, 1.05, 8), bMat, Math.cos(a) * 0.065, Math.sin(a) * 0.065, 0.52, PI / 2); }
-  add(barrels, CY(0.11, 0.11, 0.05, 12), MT.gun, 0, 0, 0.62, PI / 2); add(barrels, CY(0.11, 0.11, 0.06, 12), MT.gun, 0, 0, 1.0, PI / 2);
+  for (let i = 0; i < 3; i++) { const a = i / 3 * PI * 2; add(barrels, CYc(0.032, 0.032, 1.05, 8), bMat, Math.cos(a) * 0.065, Math.sin(a) * 0.065, 0.52, PI / 2); }
+  add(barrels, CYc(0.11, 0.11, 0.05, 12), MT.gun, 0, 0, 0.62, PI / 2); add(barrels, CYc(0.11, 0.11, 0.06, 12), MT.gun, 0, 0, 1.0, PI / 2);
   const muzzle = new THREE.Object3D(); muzzle.position.set(0, 0.02, 1.62); tPitch.add(muzzle);
   const fm = new THREE.MeshBasicMaterial({ map: flashTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
   const flash = new THREE.Group(); muzzle.add(flash);
@@ -624,7 +682,7 @@ function buildBuggy(paint) {
   const seatD = new THREE.Group(); seatD.position.set(0.42, -0.62, 0.0); root.add(seatD);
   // antenna + flag
   const ant = new THREE.Group(); ant.position.set(0.8, 0.48, -1.98); root.add(ant);
-  add(ant, CY(0.012, 0.02, 2.1, 5), MT.tube, 0, 1.05, 0, 0, 0, 0, false);
+  add(ant, CYc(0.012, 0.02, 2.1, 5), MT.tube, 0, 1.05, 0, 0, 0, 0, false);
   add(ant, new THREE.PlaneGeometry(0.42, 0.26), mkMat(paint, { side: THREE.DoubleSide, flatShading: false }), 0, 1.95, -0.22, 0, PI / 2, 0, false);
   // wheels + suspension
   const wheels = [];
@@ -633,7 +691,7 @@ function buildBuggy(paint) {
     const hub = new THREE.Group(); steer.add(hub); const spin = new THREE.Group(); hub.add(spin);
     add(spin, TIRE_GEO, MT.tire); add(spin, RIM_GEO, MT.rim);
     const sx = Math.sign(m.x);
-    const strut = add(root, CY(0.075, 0.075, 1, 8), MT.spring); const arm = add(root, CY(0.04, 0.04, 1, 6), MT.tube); const arm2 = add(root, CY(0.035, 0.035, 1, 6), MT.tube);
+    const strut = add(root, CYc(0.075, 0.075, 1, 8), MT.spring); const arm = add(root, CYc(0.04, 0.04, 1, 6), MT.tube); const arm2 = add(root, CYc(0.035, 0.035, 1, 6), MT.tube);
     wheels.push({ steer, hub, spin, strut, arm, arm2, sx, z: m.z });
   });
   return { root, tYaw, tPitch, barrels, bMat, muzzle, flash, gunSpot, seatD, seats: { d: seatD, g: gunSpot }, ant, wheels, tail };
@@ -644,7 +702,7 @@ function buildCoupe(paint) {
   const tail = new THREE.MeshStandardMaterial({ color: '#5a0d0d', emissive: '#ff2a1a', emissiveIntensity: 0.4 });
   const body = asset('CoupeBody');
   if (body) root.add(recolor(recolor(body, 'CoupePaint', P), 'Tail', tail));
-  else { add(root, BX(1.75, 0.5, 4.2), P, 0, 0.0, 0); add(root, BX(1.3, 0.42, 1.6), mkMat('#18222c', { roughness: 0.1 }), 0, 0.45, -0.25); add(root, BX(1.4, 0.06, 0.06), tail, 0, 0.13, -2.12, 0, 0, 0, false); }
+  else { add(root, BXc(1.75, 0.5, 4.2), P, 0, 0.0, 0); add(root, BXc(1.3, 0.42, 1.6), mkMat('#18222c', { roughness: 0.1 }), 0, 0.45, -0.25); add(root, BXc(1.4, 0.06, 0.06), tail, 0, 0.13, -2.12, 0, 0, 0, false); }
   const mk = (x) => { const g = new THREE.Group(); g.position.set(x, -0.88, -0.2); g.scale.setScalar(0.8); root.add(g); return g; };
   const seatD = mk(0.36), seatP = mk(-0.36);
   const wheels = [];
@@ -653,13 +711,14 @@ function buildCoupe(paint) {
     const hub = new THREE.Group(); steer.add(hub); const spin = new THREE.Group(); hub.add(spin);
     const wh = asset('CoupeWheel');
     if (wh) { if (m.x < 0) wh.rotation.y = PI; spin.add(wh); }
-    else add(spin, CY(0.345, 0.345, 0.25, 18), MT.tire, 0, 0, 0, 0, 0, PI / 2);
+    else add(spin, CYc(0.345, 0.345, 0.25, 18), MT.tire, 0, 0, 0, 0, 0, PI / 2);
     wheels.push({ steer, hub, spin, strut: null, sx: Math.sign(m.x), z: m.z });
   });
   return { root, seatD, seats: { d: seatD, p: seatP }, wheels, tail, ant: null, tYaw: null };
 }
 /* ================= vehicles ================= */
 const SPAWNS = [[-6.5, 5, 0], [6.5, 5, 0], [-6.5, -5, PI], [6.5, -5, PI], [0, 12, 0, 'coupe']];
+for (const o of [...scene.children]) if (!o.isInstancedMesh && o !== sky) instancify(o);
 const vehicles = SPAWNS.map(([x, z, yaw, type], id) => {
   const T = VTYPES[type || 'buggy'];
   const mesh = T.key === 'coupe' ? buildCoupe('#8ec9ea') : buildBuggy(PAINTS[id]); scene.add(mesh.root);
@@ -670,6 +729,8 @@ const vehicles = SPAWNS.map(([x, z, yaw, type], id) => {
     rgun: null, rfireT: 0, rpos: new V3(x, H(x, z) + 1.1, z), rq: new THREE.Quaternion().setFromAxisAngle(_ya, yaw), prevPos: new V3(x, H(x, z) + 1.1, z), prevQ: new THREE.Quaternion().setFromAxisAngle(_ya, yaw), errP: new V3(), errV: new V3(), errQ: new THREE.Quaternion(), lastTs: -Infinity, netAt: 0, hasRender: false };
   return v;
 });
+for (const v of vehicles) instancify(v.mesh.root);
+buildPools(scene); scene.matrixWorldAutoUpdate = false;
 
 /* ---- physics ---- */
 const _up = new V3(), _fw = new V3(), _lf = new V3(), _mw = new V3(), _cp = new V3(), _n = new V3(), _vp = new V3(), _r = new V3(), _f = new V3(),
@@ -990,7 +1051,7 @@ const locked = () => document.pointerLockElement === canvas;
 function tryLock() { if (TOUCH.on) return; try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } catch (e) { } }
 addEventListener('keydown', e => {
   if (e.target && e.target.tagName === 'INPUT') return;
-  if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'Tab', 'F3'].includes(e.code)) e.preventDefault();
   if (!started) return;
   if (!e.repeat) onKey(e.code);
   keys.add(e.code);
@@ -1112,6 +1173,8 @@ function switchSeat(k) {
   enterSeat(v.id, k);
 }
 function onKey(code) {
+  if (code === 'F3' || code === 'Backquote') toggleFps();
+  if (code === 'KeyG') { if (Q.auto) { Q.auto = false; setQuality(0); } else if (Q.level < QL.length - 1) setQuality(Q.level + 1); else { Q.auto = true; } toast(Q.auto ? 'Graphics: auto' : 'Graphics: level ' + Q.level); }
   if (code === 'KeyM') { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.55; toast(muted ? 'Sound off' : 'Sound on'); }
   if (code === 'KeyE') { if (me.seat) exitSeat(); else { const s = nearestSeat(); if (s) enterSeat(s.v, s.k); } }
   if (code === 'KeyQ' && me.seat) { const S = myVeh().T.seats; switchSeat(S[(S.indexOf(me.seat.k) + 1) % S.length]); }
@@ -2100,13 +2163,61 @@ try {
 } catch (e) { composer = null; }
 function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); if (composer) { composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight); } }
 addEventListener('resize', resize); resize();
+
+/* ---- quality levels + automatic governor ----
+   The display's refresh rate is measured once (scene drawn at tiny resolution behind the start card for ~1 s),
+   then quality steps down whenever frames are missed and creeps back up when there is headroom. */
+const QL = [
+  { pr: 2, bloom: true, sh: 2048 }, { pr: 1.5, bloom: true, sh: 2048 }, { pr: 1.25, bloom: false, sh: 2048 },
+  { pr: 1, bloom: false, sh: 1536 }, { pr: 0.8, bloom: false, sh: 1024 }, { pr: 0.65, bloom: false, sh: 1024 }
+];
+const qParam = new URLSearchParams(location.search);
+const Q = { level: -1, auto: !qParam.has('q'), bloom: true, refresh: 0, calib: true, calibT: 0, frames: [], winT: 0, bad: 0, good: 0, upFail: 0, upLockUntil: 0, tryingUp: 0, fps: 0, ms: 0, show: qParam.has('fps') };
+function setQuality(l) {
+  l = clamp(l, 0, QL.length - 1); if (l === Q.level) return; Q.level = l; const L = QL[l];
+  Q.bloom = L.bloom && !!composer;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, L.pr));
+  if (sun.shadow.mapSize.x !== L.sh) { sun.shadow.mapSize.set(L.sh, L.sh); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
+  resize();
+}
+const START_Q = qParam.has('q') ? +qParam.get('q') : (matchMedia('(pointer: coarse)').matches ? 3 : 1);
+setQuality(START_Q);
+renderer.setPixelRatio(0.25); Q.bloom = false; // calibration: measure the display, not the GPU
+if (Q.show) $('fps').style.display = 'block';
+const RATES = [30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 170, 180, 240];
+function perfTick(now) {
+  const dtm = now - (Q.lastNow || now); Q.lastNow = now;
+  if (!Q.calibT) Q.calibT = now;
+  if (!document.hidden && dtm > 0 && dtm < 1000) Q.frames.push(dtm); // longer gaps are tab switches / stalls, not rendering
+  if (Q.calib) {
+    if (now - Q.calibT < 1100) return; // ends on wall-clock time even on a very slow device
+    const f = Q.frames.slice(Math.min(10, Q.frames.length >> 1)).sort((a, b) => a - b), med = f[f.length >> 1] || 16.7;
+    Q.refresh = RATES.reduce((b, r) => Math.abs(1000 / r - med) < Math.abs(1000 / b - med) ? r : b, 60);
+    Q.calib = false; Q.frames = []; Q.winT = now; Q.level = -1; setQuality(START_Q);
+    return;
+  }
+  if (now - Q.winT < 1000 || Q.frames.length < 3) return;
+  const f = Q.frames.sort((a, b) => a - b), med = f[f.length >> 1], p90 = f[Math.floor(f.length * 0.9)];
+  Q.fps = Math.round(1000 / med); Q.ms = med; Q.frames = []; Q.winT = now;
+  // a faster frame rate than we measured means the display is faster than we thought
+  const seen = RATES.find(r => Math.abs(1000 / r - med) < 1000 / r * 0.04); if (seen && seen > Q.refresh) Q.refresh = seen;
+  const target = 1000 / Math.min(Q.refresh, 144);
+  if (Q.show) $('fps').textContent = `${Q.fps} fps  ${med.toFixed(1)} ms  Q${Q.level}${Q.auto ? ' auto' : ''}  ${renderer.getPixelRatio().toFixed(2)}x${Q.bloom ? ' bloom' : ''}  ${Q.refresh} Hz`;
+  if (!Q.auto || !started) return;
+  const missing = med > target * 1.12 || p90 > target * 1.6;
+  if (missing) { Q.good = 0; if (++Q.bad >= (Q.tryingUp ? 1 : 2)) { if (Q.tryingUp) { Q.upFail++; Q.upLockUntil = now + 15000 * Q.upFail; } Q.tryingUp = 0; Q.bad = 0; setQuality(Q.level + 1); } }
+  else { Q.bad = 0; if (Q.tryingUp && --Q.tryingUp === 0) Q.upFail = 0; if (++Q.good >= 6 && Q.level > 0 && now > Q.upLockUntil) { Q.good = 0; Q.tryingUp = 4; setQuality(Q.level - 1); } }
+}
+function toggleFps() { Q.show = !Q.show; $('fps').style.display = Q.show ? 'block' : 'none'; }
 let last = performance.now(), secT = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   const raw = Math.max(0, (now - last) / 1000), dt = Math.min(0.05, raw); last = now;
   step(dt, now, raw);
   if (window.__NORENDER) return;
-  if (composer) composer.render(); else renderer.render(scene, camera);
+  scene.updateMatrixWorld(); camera.updateMatrixWorld(); syncPools(camera, sun.target.position);
+  if (composer && Q.bloom) composer.render(); else renderer.render(scene, camera);
+  perfTick(now);
 }
 function step(dt, now, raw) {
   touchTick(dt);
@@ -2125,7 +2236,7 @@ function step(dt, now, raw) {
   if (started) { updateHud(); touchHud(); updateLabels(); updateAudio(); publish(false); }
   secT += dt; if (secT > 0.5) { secT = 0; checkSeat(); adoptOrphans(now); }
 }
-window.__ratel = { audio: () => ({ state: AC && AC.state, voices: [...VOICES].map(([id, vc]) => ({ id, engine: +vc.g.gain.value.toFixed(3), skid: +vc.sg.gain.value.toFixed(3), whine: +vc.wg.gain.value.toFixed(3) })) }), NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H, SAND, RUT, TOUCH, tkeys, setTouch };
+window.__ratel = { audio: () => ({ state: AC && AC.state, voices: [...VOICES].map(([id, vc]) => ({ id, engine: +vc.g.gain.value.toFixed(3), skid: +vc.sg.gain.value.toFixed(3), whine: +vc.wg.gain.value.toFixed(3) })) }), NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H, SAND, RUT, TOUCH, tkeys, setTouch, Q, setQuality, perfTick, syncPools, POOL_LIST, get renderer() { return renderer; }, get scene() { return scene; }, get composer() { return composer; }, sun, camera, updatePhysics, updateRemotes, updateVehicleVisual, updateGuns, updateTargets, updateProps, updateEffects, updateCamera, updateHud, updateLabels, updateAudio };
 
 /* ================= start ================= */
 const sw = $('sw');
