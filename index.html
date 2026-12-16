@@ -540,7 +540,7 @@ const vehicles = SPAWNS.map(([x, z, yaw], id) => {
     steer: 0, prevX: [0, 0, 0, 0], dist: [0, 0, 0, 0], comp: [0, 0, 0, 0], wOff: [0.3, 0.3, 0.3, 0.3], wVel: [0, 0, 0, 0], wSlip: [0, 0, 0, 0], wAng: [0, 0, 0, 0], contacts: 0,
     mode: 'orphan', myEpoch: null, maxEpoch: 0, net: null, ownerPeer: null, sleep: false, sleepT: 0, ctrl: { th: 0, st: 0, hb: 0 }, braking: false,
     tYaw: 0, tPitch: 0.05, spin: 0, barrel: 0, heat: 0, over: false, fireT: 0, flashT: 0, antX: 0, antZ: 0, antVX: 0, antVZ: 0, prevVel: new V3(), exT: 0,
-    rgun: null, rfireT: 0 };
+    rgun: null, rfireT: 0, rpos: new V3(x, H(x, z) + 1.1, z), rq: new THREE.Quaternion().setFromAxisAngle(_ya, yaw), prevPos: new V3(x, H(x, z) + 1.1, z), prevQ: new THREE.Quaternion().setFromAxisAngle(_ya, yaw), errP: new V3(), errV: new V3(), errQ: new THREE.Quaternion(), lastTs: -Infinity, netAt: 0, hasRender: false };
   return v;
 });
 
@@ -650,7 +650,8 @@ function stepVehicle(v, ctrl, dt) {
   if (v.pos.y < H(v.pos.x, v.pos.z) - 3) { v.pos.y = H(v.pos.x, v.pos.z) + 1.5; v.vel.set(0, 0, 0); }
 }
 let bumpT = 0;
-function bump(v, p, s) { if (performance.now() - bumpT < 150) return; bumpT = performance.now(); for (let i = 0; i < 6; i++) spawnSpark(p, 6); sndClank(Math.min(1, s / 10) * proxVol(p)); if (v === myVeh()) shake = Math.min(1, shake + s * 0.05); }
+let resimming = false;
+function bump(v, p, s) { if (resimming || performance.now() - bumpT < 150) return; bumpT = performance.now(); for (let i = 0; i < 6; i++) spawnSpark(p, 6); sndClank(Math.min(1, s / 10) * proxVol(p)); if (v === myVeh()) shake = Math.min(1, shake + s * 0.05); }
 
 /* ================= effects ================= */
 const puffTex = canvasTex(64, 64, (x) => { const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.5, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); });
@@ -788,7 +789,7 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { ret
 const me = {
   name: store.get('ratel-name') || NAMES[Math.floor(Math.random() * NAMES.length)] + '-' + (10 + Math.floor(Math.random() * 90)),
   color: PALETTE.includes(store.get('ratel-color')) ? store.get('ratel-color') : PALETTE[Math.floor(Math.random() * PALETTE.length)],
-  score: 0, seat: null, pos: new V3(rr(-2, 2) + (Math.random() - 0.5) * 3, 0, rr(-1.5, 1.5)), vy: 0, yaw: PI * Math.random() * 2, ground: true, spd: 0, ph: 0, hits: [], hitSeq: 0, fig: null
+  score: 0, vx: 0, vz: 0, seat: null, pos: new V3(rr(-2, 2) + (Math.random() - 0.5) * 3, 0, rr(-1.5, 1.5)), vy: 0, yaw: PI * Math.random() * 2, ground: true, spd: 0, ph: 0, hits: [], hitSeq: 0, fig: null
 };
 me.pos.y = H(me.pos.x, me.pos.z);
 me.fig = buildPerson(me.color); scene.add(me.fig.g);
@@ -898,48 +899,63 @@ function vehicleControls(v) {
   if (me.seat && me.seat.v === v.id && me.seat.k === 'd') {
     const th = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
     const st = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
-    v.ctrl = { th, st, hb: keys.has('Space') ? 1 : 0 };
+    const hb = keys.has('Space') ? 1 : 0, o = v.ctrl;
+    if (o.th !== th || o.st !== st || o.hb !== hb) inputDirty = true;
+    v.ctrl = { th, st, hb };
   }
   return v.ctrl;
 }
-let physAcc = 0;
+let physAcc = 0, inputDirty = false;
+const IDQ = new THREE.Quaternion(), _iv = new V3(), _sp = new V3(), _sq = new THREE.Quaternion(), _iq = new THREE.Quaternion();
+const syncNow = () => net && net.clock ? net.clock() : performance.now();
 function updatePhysics(dt) {
   physAcc = Math.min(physAcc + dt, 0.1);
-  for (const v of vehicles) if (v.mode !== 'remote') {
+  const nowMs = performance.now();
+  for (const v of vehicles) {
+    if (v.mode === 'remote') { if (nowMs - v.netAt > 450 && (v.ctrl.th || v.ctrl.st || v.ctrl.hb)) v.ctrl = { th: 0, st: 0, hb: 0 }; continue; }
     const c = vehicleControls(v);
     if (c.th || c.st || c.hb) v.sleep = false;
   }
   while (physAcc >= PH.dt) {
     physAcc -= PH.dt;
     for (const v of vehicles) {
-      if (v.mode === 'remote' || v.sleep) continue;
+      if (v.sleep) continue;
+      v.prevPos.copy(v.pos); v.prevQ.copy(v.q);
       stepVehicle(v, v.ctrl, PH.dt);
     }
   }
+  const a = physAcc / PH.dt, k = Math.exp(-dt / 0.11);
   for (const v of vehicles) {
-    if (v.mode === 'remote' || v.sleep) continue;
-    const still = v.contacts === 4 && v.vel.lengthSq() < 0.01 && v.w.lengthSq() < 0.01 && !v.ctrl.th && !v.ctrl.st;
-    v.sleepT = still ? v.sleepT + dt : 0; if (v.sleepT > 1.2) { v.sleep = true; v.vel.set(0, 0, 0); v.w.set(0, 0, 0); }
+    if (!v.sleep) {
+      const still = v.contacts === 4 && v.vel.lengthSq() < 0.01 && v.w.lengthSq() < 0.01 && !v.ctrl.th && !v.ctrl.st;
+      v.sleepT = still ? v.sleepT + dt : 0; if (v.sleepT > 1.2) { v.sleep = true; v.vel.set(0, 0, 0); v.w.set(0, 0, 0); }
+    }
+    if (v.sleep) { v.prevPos.copy(v.pos); v.prevQ.copy(v.q); }
+    v.rpos.lerpVectors(v.prevPos, v.pos, a); v.rq.slerpQuaternions(v.prevQ, v.q, a);
+    const W = 11, h = Math.min(dt, 0.05);
+    v.errV.addScaledVector(v.errP, -W * W * h).multiplyScalar(1 / (1 + 2 * W * h)); v.errP.addScaledVector(v.errV, h);
+    v.errQ.slerp(IDQ, 1 - k);
+    v.rpos.add(v.errP); v.rq.premultiply(v.errQ); v.hasRender = true;
   }
 }
-function updateRemoteVehicle(v, dt, now) {
-  const n = v.net; if (!n) return;
-  const age = Math.min((now - n.at) / 1000, 0.3);
-  _a.copy(n.p).addScaledVector(n.v, age);
-  if (v.pos.distanceTo(_a) > 8) v.pos.copy(_a); else v.pos.lerp(_a, 1 - Math.exp(-14 * dt));
-  v.q.slerp(n.q, 1 - Math.exp(-14 * dt));
-  v.vel.copy(n.v); v.w.copy(n.w); v.steer = lerp(v.steer, n.s, 0.3); v.braking = !!n.b; v.ctrl = { th: n.t, st: 0, hb: 0 };
-  _up.set(0, 1, 0).applyQuaternion(v.q); _fw.set(0, 0, 1).applyQuaternion(v.q);
-  const spd = v.vel.dot(_fw); v.contacts = 0;
-  for (let i = 0; i < 4; i++) {
-    _mw.copy(MOUNTS[i]).applyQuaternion(v.q).add(v.pos);
-    const d = groundRay(_mw, _up);
-    if (d < PH.L + PH.r) { v.contacts++; v.wOff[i] = Math.max(d - PH.r, -0.1); v.wVel[i] = spd; v.wSlip[i] = Math.abs(v.vel.dot(_lf.set(1, 0, 0).applyQuaternion(v.q))); }
-    else { v.wOff[i] = PH.L; v.wSlip[i] = 0; }
-  }
+// Remote vehicles: take the owner's snapshot, re-simulate it forward to "now" with the owner's controls,
+// keep the old on-screen pose as a visual error that fades out, then keep simulating locally until the next snapshot.
+function applySnapshot(v, st) {
+  const now = syncNow(), ts = Number.isFinite(st.ts) ? st.ts : now;
+  if (ts <= v.lastTs) return;
+  v.lastTs = ts; v.netAt = performance.now();
+  _sp.copy(v.rpos); _sq.copy(v.rq); _iv.copy(v.vel);
+  v.pos.copy(st.p); v.q.copy(st.q); v.vel.copy(st.v); v.w.copy(st.w); v.steer = st.s;
+  if (st.x) for (let i = 0; i < 4; i++) v.prevX[i] = st.x[i];
+  v.ctrl = { th: st.t, st: st.st, hb: st.hb }; v.sleep = false; v.sleepT = 0;
+  const age = clamp((now - ts) / 1000, 0, 0.3);
+  resimming = true; for (let i = Math.round(age / PH.dt); i > 0; i--) stepVehicle(v, v.ctrl, PH.dt); resimming = false;
+  v.prevPos.copy(v.pos); v.prevQ.copy(v.q);
+  if (!v.hasRender || _sp.distanceTo(v.pos) > 6) { v.errP.set(0, 0, 0); v.errV.set(0, 0, 0); v.errQ.identity(); }
+  else { v.errP.subVectors(_sp, v.pos); v.errV.add(_iv).sub(v.vel); if (v.errV.length() > 25) v.errV.setLength(25); v.errQ.copy(_sq).multiply(_iq.copy(v.q).invert()); }
 }
 function updateVehicleVisual(v, dt) {
-  const M = v.mesh; M.root.position.copy(v.pos); M.root.quaternion.copy(v.q);
+  const M = v.mesh; M.root.position.copy(v.rpos); M.root.quaternion.copy(v.rq);
   M.wheels.forEach((w, i) => {
     w.steer.rotation.y = i < 2 ? v.steer : 0; w.hub.position.y = -v.wOff[i];
     v.wAng[i] += v.wVel[i] / PH.r * dt; w.spin.rotation.x = v.wAng[i];
@@ -964,12 +980,12 @@ function updateVehicleVisual(v, dt) {
   const spd = v.vel.length();
   for (let i = 0; i < 4; i++) if (v.wOff[i] < PH.L - 0.01) {
     const chance = (v.wSlip[i] > 3.5 ? 0.45 : 0) + (spd > 9 ? 0.15 : 0);
-    if (Math.random() < chance * dt * 30) { _mw.copy(MOUNTS[i]).applyQuaternion(v.q).add(v.pos); _mw.y = H(_mw.x, _mw.z) + 0.2; spawnDust(_mw, 0.8 + Math.min(spd, 25) / 25); }
+    if (Math.random() < chance * dt * 30) { _mw.copy(MOUNTS[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z) + 0.2; spawnDust(_mw, 0.8 + Math.min(spd, 25) / 25); }
     v.trk[i] += Math.abs(v.wVel[i]) * dt + v.wSlip[i] * dt * 0.5;
-    if (v.trk[i] > 0.6) { v.trk[i] = 0; _mw.copy(MOUNTS[i]).applyQuaternion(v.q).add(v.pos); _mw.y = H(_mw.x, _mw.z); groundNormal(_mw.x, _mw.z, _n); _fw.set(0, 0, 1).applyQuaternion(v.q); if (i < 2) _fw.applyAxisAngle(_n, v.steer); addTrack(_mw, _n, _fw); }
+    if (v.trk[i] > 0.6) { v.trk[i] = 0; _mw.copy(MOUNTS[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z); groundNormal(_mw.x, _mw.z, _n); _fw.set(0, 0, 1).applyQuaternion(v.q); if (i < 2) _fw.applyAxisAngle(_n, v.steer); addTrack(_mw, _n, _fw); }
   }
   const driven = !!seatOcc(v.id, 'd');
-  if (driven) { v.exT -= dt; if (v.exT < 0) { v.exT = 0.14 - Math.abs(v.ctrl.th || 0) * 0.08; _mw.set(-0.55, -0.18, -2.25).applyQuaternion(v.q).add(v.pos); spawnPuff(_mw, _sv.set(0, 0.6, 0).addScaledVector(_fw.set(0, 0, -1).applyQuaternion(v.q), 1.2), '#7b6f66', 0.2, 1.0 + Math.abs(v.ctrl.th || 0), 0.9, 0.35, false); } }
+  if (driven) { v.exT -= dt; if (v.exT < 0) { v.exT = 0.14 - Math.abs(v.ctrl.th || 0) * 0.08; _mw.set(-0.55, -0.18, -2.25).applyQuaternion(v.rq).add(v.rpos); spawnPuff(_mw, _sv.set(0, 0.6, 0).addScaledVector(_fw.set(0, 0, -1).applyQuaternion(v.q), 1.2), '#7b6f66', 0.2, 1.0 + Math.abs(v.ctrl.th || 0), 0.9, 0.35, false); } }
 }
 function aimLocal(v, worldP) { _lp.copy(worldP); v.mesh.root.worldToLocal(_lp); _lp.sub(TURRET_PIVOT); return { yaw: Math.atan2(_lp.x, _lp.z), pitch: Math.atan2(_lp.y, Math.hypot(_lp.x, _lp.z)) }; }
 function fireShot(v, mine) {
@@ -1004,7 +1020,7 @@ function updateGuns(dt) {
       else v.fireT = 0;
     } else if (occ && occ.gun) {
       const g = occ.gun;
-      v.tYaw += angDiff(v.tYaw, g.y) * Math.min(1, dt * 12); v.tPitch = lerp(v.tPitch, g.p, Math.min(1, dt * 12)); v.spin = g.s;
+      v.tYaw += angDiff(v.tYaw, g.y) * Math.min(1, dt * 18); v.tPitch = lerp(v.tPitch, g.p, Math.min(1, dt * 18)); v.spin = g.s;
       if (g.f && v.spin > 0.65) { v.rfireT -= dt; while (v.rfireT <= 0) { v.rfireT += 1 / 15; fireShot(v, false); } } else v.rfireT = 0;
       v.heat = g.h;
     } else {
@@ -1027,7 +1043,7 @@ function updateFoot(dt) {
     if (f.g.parent !== anchor) { anchor.add(f.g); f.g.position.set(0, 0, 0); f.g.rotation.set(0, 0, 0); }
     posePerson(f, me.seat.k === 'd' ? 'sit' : 'gun', 0, 0);
     f.aL.rotation.z = me.seat.k === 'd' ? -v.steer * 0.6 : 0; f.aR.rotation.z = f.aL.rotation.z;
-    me.pos.copy(v.pos);
+    me.pos.copy(v.rpos);
     return;
   }
   f.aL.rotation.z = f.aR.rotation.z = 0;
@@ -1039,7 +1055,7 @@ function updateFoot(dt) {
   const sp = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 9 : 5.2;
   if (l > 0) { dx /= l; dz /= l; me.yaw += angDiff(me.yaw, Math.atan2(dx, dz)) * Math.min(1, dt * 12); }
   me.spd = lerp(me.spd, l > 0 ? sp : 0, Math.min(1, dt * 10));
-  me.pos.x += dx * me.spd * dt; me.pos.z += dz * me.spd * dt;
+  me.pos.x += dx * me.spd * dt; me.pos.z += dz * me.spd * dt; me.vx = dx * me.spd; me.vz = dz * me.spd;
   if (keys.has('Space') && me.ground) { me.vy = 5.8; me.ground = false; }
   me.vy -= 18 * dt; me.pos.y += me.vy * dt;
   const g = H(me.pos.x, me.pos.z); if (me.pos.y <= g) { me.pos.y = g; me.vy = 0; me.ground = true; }
@@ -1065,7 +1081,7 @@ function updateCamera(dt, now) {
   let dist = 5, fov = 70;
   if (!v) { _ct.copy(me.pos); _ct.y += 1.6; }
   else if (me.seat.k === 'd') {
-    _ct.copy(v.pos); _ct.y += 1.5; dist = 9.5;
+    _ct.copy(v.rpos); _ct.y += 1.5; dist = 9.5;
     const f = _fw.set(0, 0, 1).applyQuaternion(v.q), spd = v.vel.dot(f);
     if (now - lastMouse > 1300 && Math.abs(spd) > 3) { const target = Math.atan2(f.x, f.z) + (spd < -3 ? PI : 0); camYaw += angDiff(camYaw, target) * Math.min(1, dt * 2.2); camPitch = lerp(camPitch, -0.2, Math.min(1, dt * 1.5)); camDir(_cd); }
     fov = 70 + clamp(Math.abs(spd) / 34, 0, 1) * 12;
@@ -1079,7 +1095,7 @@ function updateCamera(dt, now) {
   if (Math.abs(camera.fov - fov) > 0.1) { camera.fov = lerp(camera.fov, fov, Math.min(1, dt * 6)); camera.updateProjectionMatrix(); }
   sky.position.copy(camera.position);
   for (const c of CLOUDS) { c.position.x += dt * 1.5; if (c.position.x > 560) c.position.x = -560; }
-  _sv.copy(v ? v.pos : me.pos); sun.position.copy(_sv).addScaledVector(SUN, 120); sun.target.position.copy(_sv); sun.target.updateMatrixWorld();
+  _sv.copy(v ? v.rpos : me.pos); sun.position.copy(_sv).addScaledVector(SUN, 120); sun.target.position.copy(_sv); sun.target.updateMatrixWorld();
 }
 
 /* ================= multiplayer (room presence) ================= */
@@ -1088,11 +1104,12 @@ const lobbyPeers = new Map(), gamesSeen = new Map();
 const remotes = new Map();
 const okColor = c => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c) ? c : '#cccccc';
 const arr = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite) ? a : null;
-function vstate(st) {
+function vstate(st, ts) {
   if (!st || typeof st !== 'object') return null;
   const p = arr(st.p, 3), q = arr(st.q, 4), vv = arr(st.v, 3), w = arr(st.w, 3);
   if (!p || !q || !vv || !w || !Number.isFinite(st.e)) return null;
-  return { e: st.e | 0, p: new V3(...p), q: new THREE.Quaternion(...q).normalize(), v: new V3(...vv), w: new V3(...w), s: fin(st.s), b: !!st.b, t: clamp(fin(st.t), -1, 1) };
+  return { e: st.e | 0, ts: Number.isFinite(ts) ? ts : NaN, p: new V3(...p), q: new THREE.Quaternion(...q).normalize(), v: new V3(...vv), w: new V3(...w), s: clamp(fin(st.s), -0.7, 0.7), b: !!st.b,
+    t: clamp(fin(st.t), -1, 1), st: clamp(fin(st.st), -1, 1), hb: st.hb ? 1 : 0, x: arr(st.x, 4) ? st.x.map(n => clamp(n, 0, 1.2)) : null };
 }
 function upsertRemote(p, now) {
   let rp = remotes.get(p.peer);
@@ -1109,11 +1126,16 @@ function upsertRemote(p, now) {
   const s = pr.s;
   rp.seat = s && typeof s === 'object' && vehicles[s.v] && (s.k === 'd' || s.k === 'g') ? { v: s.v | 0, k: s.k, t: fin(s.t) } : null;
   const f = pr.f && arr(pr.f.p, 3);
-  if (!rp.seat && f) { rp.tpos = new V3(...f); if (!rp.fig.g.parent || rp.fig.g.parent !== scene) rp.pos.copy(rp.tpos); rp.tyaw = fin(pr.f.y); rp.spd = clamp(fin(pr.f.m), 0, 12); }
+  if (!rp.seat && f) {
+    const fv = arr(pr.f.v, 2) || [0, 0];
+    rp.fs = { p: new V3(...f), vx: clamp(fv[0], -15, 15), vz: clamp(fv[1], -15, 15), vy: clamp(fin(pr.f.vy), -30, 30), g: !!pr.f.g, ts: Number.isFinite(pr.ts) ? pr.ts : syncNow() };
+    rp.tpos = rp.fs.p; if (!rp.fig.g.parent || rp.fig.g.parent !== scene) rp.pos.copy(rp.tpos);
+    rp.tyaw = fin(pr.f.y); rp.spd = clamp(Math.hypot(fv[0], fv[1]) || fin(pr.f.m), 0, 12);
+  }
   const g = pr.g;
   rp.gun = rp.seat && rp.seat.k === 'g' && g && typeof g === 'object' ? { y: fin(g.y), p: clamp(fin(g.p), -0.4, 1), f: !!g.f, s: clamp(fin(g.s), 0, 1), h: clamp(fin(g.h), 0, 1) } : null;
   rp.vs = {};
-  if (pr.o && typeof pr.o === 'object') for (const v of vehicles) { const st = vstate(pr.o['v' + v.id]); if (st) rp.vs[v.id] = st; }
+  if (pr.o && typeof pr.o === 'object') for (const v of vehicles) { const st = vstate(pr.o['v' + v.id], pr.ts); if (st) rp.vs[v.id] = st; }
   if (Array.isArray(pr.h)) {
     const hs = pr.h.filter(h => Array.isArray(h) && Number.isFinite(h[0]) && Number.isFinite(h[1]));
     const maxSeq = hs.reduce((m, h) => Math.max(m, h[1]), 0);
@@ -1124,7 +1146,6 @@ function upsertRemote(p, now) {
 function removeRemote(peer) { const rp = remotes.get(peer); if (!rp) return; if (rp.fig.g.parent) rp.fig.g.parent.remove(rp.fig.g); rp.label.remove(); remotes.delete(peer); }
 function setMode(v, mode, st) {
   if (v.mode === mode) return;
-  if (mode === 'local' && v.mode === 'remote' && v.net) { v.vel.copy(v.net.v); v.w.copy(v.net.w); }
   if (mode === 'orphan') { v.vel.set(0, 0, 0); v.w.set(0, 0, 0); }
   v.sleep = false; v.sleepT = 0; v.mode = mode;
 }
@@ -1138,8 +1159,8 @@ function resolveOwners(now) {
     }
     if (best && best.st) {
       if (v.myEpoch != null) { v.myEpoch = null; if (me.seat && me.seat.v === v.id && me.seat.k === 'd') exitSeat('Someone else took the wheel'); }
-      if (!v.net || v.net.src !== best.st) v.net = Object.assign({ src: best.st, at: now }, best.st);
       v.ownerPeer = best.peer; setMode(v, 'remote');
+      if (!v.net || v.net.src !== best.st) { v.net = { src: best.st, at: now }; applySnapshot(v, best.st); }
     } else if (best) setMode(v, 'local');
     else { v.ownerPeer = null; setMode(v, 'orphan'); }
   }
@@ -1162,12 +1183,12 @@ function adoptOrphans(now) {
 }
 function publish(force) {
   if (!net) return;
-  const now = performance.now(); if (!force && now - lastPub < 50) return; lastPub = now;
+  const now = performance.now(); if (!force && now - lastPub < (inputDirty ? 20 : 50)) return; lastPub = now; inputDirty = false;
   const o = {};
-  for (const v of vehicles) if (v.mode === 'local' && v.myEpoch != null) o['v' + v.id] = { e: v.myEpoch, p: [r2(v.pos.x), r2(v.pos.y), r2(v.pos.z)], q: [r4(v.q.x), r4(v.q.y), r4(v.q.z), r4(v.q.w)], v: [r2(v.vel.x), r2(v.vel.y), r2(v.vel.z)], w: [r2(v.w.x), r2(v.w.y), r2(v.w.z)], s: r2(v.steer), b: v.braking ? 1 : 0, t: v.ctrl.th || 0 };
+  for (const v of vehicles) if (v.mode === 'local' && v.myEpoch != null) o['v' + v.id] = { e: v.myEpoch, p: [r2(v.pos.x), r2(v.pos.y), r2(v.pos.z)], q: [r4(v.q.x), r4(v.q.y), r4(v.q.z), r4(v.q.w)], v: [r2(v.vel.x), r2(v.vel.y), r2(v.vel.z)], w: [r2(v.w.x), r2(v.w.y), r2(v.w.z)], s: r2(v.steer), b: v.braking ? 1 : 0, t: v.ctrl.th || 0, st: v.ctrl.st || 0, hb: v.ctrl.hb ? 1 : 0, x: v.prevX.map(r2) };
   const v = myVeh();
-  const p = { n: me.name, c: me.color, sc: me.score, s: me.seat ? { v: me.seat.v, k: me.seat.k, t: me.seat.t } : null, o, h: me.hits,
-    f: me.seat ? null : { p: [r2(me.pos.x), r2(me.pos.y), r2(me.pos.z)], y: r2(me.yaw), m: r2(me.spd) },
+  const p = { ts: Math.round(syncNow()), n: me.name, c: me.color, sc: me.score, s: me.seat ? { v: me.seat.v, k: me.seat.k, t: me.seat.t } : null, o, h: me.hits,
+    f: me.seat ? null : { p: [r2(me.pos.x), r2(me.pos.y), r2(me.pos.z)], y: r2(me.yaw), m: r2(me.spd), v: [r2(me.vx), r2(me.vz)], vy: r2(me.vy), g: me.ground ? 1 : 0 },
     g: v && me.seat.k === 'g' ? { y: r4(v.tYaw), p: r4(v.tPitch), f: (mouseL || keys.has('KeyF')) && !v.over ? 1 : 0, s: r2(v.spin), h: r2(v.heat) } : null };
   net.presence(p).catch(() => { });
 }
@@ -1178,12 +1199,18 @@ function updateRemotes(dt) {
       const v = vehicles[rp.seat.v], anchor = rp.seat.k === 'd' ? v.mesh.seatD : v.mesh.gunSpot;
       if (f.g.parent !== anchor) { if (f.g.parent) f.g.parent.remove(f.g); anchor.add(f.g); f.g.position.set(0, 0, 0); f.g.rotation.set(0, 0, 0); }
       posePerson(f, rp.seat.k === 'd' ? 'sit' : 'gun', 0, 0);
-      rp.pos.copy(v.pos);
+      rp.pos.copy(v.rpos);
     } else if (rp.tpos) {
       if (f.g.parent !== scene) { if (f.g.parent) f.g.parent.remove(f.g); scene.add(f.g); f.g.rotation.set(0, 0, 0); rp.pos.copy(rp.tpos); }
-      rp.pos.lerp(rp.tpos, 1 - Math.exp(-12 * dt)); rp.yaw += angDiff(rp.yaw, rp.tyaw) * Math.min(1, dt * 10);
+      const fs = rp.fs, age = clamp((syncNow() - fs.ts) / 1000, 0, 0.35);
+      _a.set(fs.p.x + fs.vx * age, 0, fs.p.z + fs.vz * age);
+      const gy = H(_a.x, _a.z); _a.y = fs.g ? gy : Math.max(gy, fs.p.y + fs.vy * age - 9 * age * age);
+      rp.pos.x += fs.vx * dt; rp.pos.z += fs.vz * dt;
+      if (rp.pos.distanceTo(_a) > 5) rp.pos.copy(_a); else rp.pos.lerp(_a, 1 - Math.exp(-10 * dt));
+      const gr = H(rp.pos.x, rp.pos.z); rp.pos.y = fs.g ? gr : Math.max(rp.pos.y, gr);
+      rp.yaw += angDiff(rp.yaw, rp.tyaw) * Math.min(1, dt * 12);
       rp.ph += dt * rp.spd * 1.7; f.g.position.copy(rp.pos); f.g.rotation.y = rp.yaw;
-      const air = rp.tpos.y - H(rp.tpos.x, rp.tpos.z) > 0.3;
+      const air = !rp.fs.g;
       posePerson(f, air ? 'air' : 'walk', rp.ph, clamp(rp.spd / 5, 0, 1.3));
     } else if (f.g.parent) f.g.parent.remove(f.g);
   }
@@ -1201,7 +1228,8 @@ function resetWorld() {
   vehicles.forEach((v, i) => {
     const [x, z, yaw] = SPAWNS[i];
     v.pos.set(x, H(x, z) + 1.05, z); v.q.setFromAxisAngle(_ya, yaw); v.vel.set(0, 0, 0); v.w.set(0, 0, 0); v.prevVel.set(0, 0, 0);
-    Object.assign(v, { myEpoch: null, maxEpoch: 0, net: null, ownerPeer: null, mode: 'orphan', sleep: false, sleepT: 0, ctrl: { th: 0, st: 0, hb: 0 }, heat: 0, spin: 0, over: false, tYaw: 0, steer: 0 });
+    v.rpos.copy(v.pos); v.rq.copy(v.q); v.prevPos.copy(v.pos); v.prevQ.copy(v.q); v.errP.set(0, 0, 0); v.errV.set(0, 0, 0); v.errQ.identity();
+    Object.assign(v, { lastTs: -Infinity, netAt: 0, myEpoch: null, maxEpoch: 0, net: null, ownerPeer: null, mode: 'orphan', sleep: false, sleepT: 0, ctrl: { th: 0, st: 0, hb: 0 }, heat: 0, spin: 0, over: false, tYaw: 0, steer: 0 });
   });
   for (const t of TARGETS) { t.down = false; if (t.kind === 'drone') t.g.visible = true; }
   me.score = 0; me.hits = []; me.vy = 0;
@@ -1262,14 +1290,20 @@ async function newPeer(id) {
   });
 }
 function roomCore(myId) {
-  const peers = new Map(); let mine = Object.freeze({}), snap = null, ls = [], errs = [], pend = { j: new Set(), u: new Set(), l: [] }, sch = false, dead = false;
+  const peers = new Map(), gone = new Map(); let mine = Object.freeze({}), snap = null, ls = [], errs = [], pend = { j: new Set(), u: new Set(), l: [] }, sch = false, dead = false;
   const mk = (id, pres, isMe) => Object.freeze({ peer: id, by: null, isMe, sameTab: isMe, kind: 'viewer', guest: false, presence: pres, updatedAt: Date.now() });
   const q = (k, id) => { if (k === 'l') pend.l.push({ peer: id }); else pend[k].add(id); if (!sch) { sch = true; setTimeout(deliver, 16); } };
   const core = {
     myId, get dead() { return dead; },
     peers() { if (!snap) snap = Object.freeze([mk(myId, mine, true), ...peers.values()]); return snap; },
-    setPeer(id, pres) { if (id === myId || typeof id !== 'string' || id.length > 64) return; const isNew = !peers.has(id); peers.set(id, mk(id, Object.freeze(pres && typeof pres === 'object' ? pres : {}), false)); snap = null; q(isNew ? 'j' : 'u', id); },
-    delPeer(id) { if (peers.delete(id)) { snap = null; q('l', id); } },
+    setPeer(id, pres) {
+      if (id === myId || typeof id !== 'string' || id.length > 64) return false;
+      if (gone.has(id) && Date.now() - gone.get(id) < 3000) return false;
+      const old = peers.get(id), P = pres && typeof pres === 'object' ? pres : {};
+      if (old && Number.isFinite(P.ts) && Number.isFinite(old.presence.ts) && P.ts < old.presence.ts) return false;
+      peers.set(id, mk(id, Object.freeze(P), false)); snap = null; q(old ? 'u' : 'j', id); return true;
+    },
+    delPeer(id) { gone.set(id, Date.now()); if (peers.delete(id)) { snap = null; q('l', id); } },
     setMine(patch) { const n = Object.assign({}, mine, patch); for (const k in n) if (n[k] === null) delete n[k]; mine = Object.freeze(n); snap = null; q('u', myId); return mine; },
     fail(code) { if (dead) return; dead = true; const e = errs; ls = []; errs = []; e.forEach(f => { try { f && f({ code, message: code }); } catch (x) { } }); },
     kill() { dead = true; ls = []; errs = []; },
@@ -1294,31 +1328,34 @@ async function hostRoom(hostId) {
     c.on('data', m => {
       if (conns.get(c.peer) !== c || !m || typeof m !== 'object') return;
       seen.set(c.peer, Date.now());
-      if (m.t === 'p' && m.d && typeof m.d === 'object') { if (JSON.stringify(m.d).length > 6000) return; core.setPeer(c.peer, m.d); bcast({ t: 'p', id: c.peer, d: m.d }, c.peer); }
+      if (m.t === 'q' && Number.isFinite(m.c)) { try { c.send({ t: 'a', c: m.c, h: performance.now() }); } catch (e) { } return; }
+      if (m.t === 'p' && m.d && typeof m.d === 'object') { if (JSON.stringify(m.d).length > 6000) return; if (core.setPeer(c.peer, m.d)) bcast({ t: 'p', id: c.peer, d: m.d }, c.peer); }
     });
     c.on('close', () => drop(c.peer, c)); c.on('error', () => drop(c.peer, c));
   });
   hp.on('disconnected', () => { if (!core.dead) { try { hp.reconnect(); } catch (e) { } } });
   const beat = setInterval(() => { if (core.dead) return clearInterval(beat); bcast({ t: 'h' }); const now = Date.now(); for (const [id, c] of conns) if (now - (seen.get(id) || 0) > 12000) drop(id, c); }, 2000);
   return {
-    host: true,
+    host: true, rtt: 0, clock: () => performance.now(),
     presence(patch) { if (core.dead) return Promise.reject({ code: 'invalid_argument' }); const d = core.setMine(patch); bcast({ t: 'p', id: core.myId, d }); return Promise.resolve(); },
     onPeers: core.onPeers, peers: core.peers, connected: () => !core.dead,
     leave() { clearInterval(beat); core.kill(); for (const c of conns.values()) { try { c.close(); } catch (e) { } } setTimeout(() => { try { hp.destroy(); } catch (e) { } }, 150); return Promise.resolve(); }
   };
 }
-function guestRoom(hostId) {
+function guestRoom(hostId, reliable = true) {
   return new Promise((res, rej) => {
-    const core = roomCore(mainPeer.id); let c, opened = false, last = Date.now(), beat = 0;
-    try { c = mainPeer.connect(hostId, { serialization: 'json', reliable: true }); } catch (e) { rej('fail'); return; }
+    const core = roomCore(mainPeer.id); let c, opened = false, last = Date.now(), beat = 0, pinger = 0, off = 0, synced = false, rtt = 0; const samples = [];
+    try { c = mainPeer.connect(hostId, { serialization: 'json', reliable }); } catch (e) { rej('fail'); return; }
     const t = setTimeout(() => { done(); try { c.close(); } catch (e) { } rej('timeout'); }, 22000);
     const onPErr = e => { if (!opened && e && e.type === 'peer-unavailable' && String(e.message || '').includes(hostId)) { done(); rej('notfound'); } };
     const done = () => { clearTimeout(t); mainPeer.off('error', onPErr); };
     mainPeer.on('error', onPErr);
-    const lost = () => { clearInterval(beat); if (opened) core.fail('upstream_error'); };
+    const lost = () => { clearInterval(beat); clearInterval(pinger); if (opened) core.fail('upstream_error'); };
     c.on('open', () => {
       opened = true; done(); last = Date.now();
       beat = setInterval(() => { if (core.dead) return clearInterval(beat); if (c.open) { try { c.send({ t: 'h' }); } catch (e) { } } if (Date.now() - last > 10000) { try { c.close(); } catch (e) { } lost(); } }, 2000);
+      let pings = 0; const ping = () => { const m = { t: 'q', c: performance.now() }, ns = window.__NETSIM, go = () => { if (c.open) { try { c.send(m); } catch (e) { } } }; if (ns) setTimeout(go, (ns.delay || 0) + Math.random() * (ns.jitter || 0)); else go(); };
+      ping(); pinger = setInterval(() => { if (core.dead) return clearInterval(pinger); pings++; if (pings < 10 || pings % 8 === 0) ping(); }, 250);
       let route = '';
       setTimeout(async () => {
         try {
@@ -1331,20 +1368,29 @@ function guestRoom(hostId) {
         } catch (e) { }
       }, 2000);
       res({
-        get route() { return route; },
+        get route() { return route; }, get rtt() { return rtt; },
+        clock: () => performance.now() + off,
         host: false,
         presence(patch) { if (core.dead) return Promise.reject({ code: 'invalid_argument' }); const d = core.setMine(patch); if (c.open) { try { c.send({ t: 'p', d }); } catch (e) { } } return Promise.resolve(); },
         onPeers: core.onPeers, peers: core.peers, connected: () => !core.dead,
-        leave() { clearInterval(beat); core.kill(); try { c.close(); } catch (e) { } return Promise.resolve(); }
+        leave() { clearInterval(beat); clearInterval(pinger); core.kill(); try { c.close(); } catch (e) { } return Promise.resolve(); }
       });
     });
-    c.on('data', m => {
+    const onData = m => {
       last = Date.now();
       if (!m || typeof m !== 'object') return;
+      if (m.t === 'a' && Number.isFinite(m.c) && Number.isFinite(m.h)) {
+        const now = performance.now(), r = now - m.c; if (!(r >= 0 && r < 5000)) return;
+        samples.push({ r, est: m.h + r / 2 - now }); if (samples.length > 12) samples.shift();
+        const b = samples.reduce((a, x) => x.r < a.r ? x : a);
+        if (!synced) { off = b.est; synced = true; } else off += clamp(b.est - off, -4, 4);
+        rtt = rtt ? rtt * 0.7 + r * 0.3 : r; return;
+      }
       if (m.t === 's' && m.all && typeof m.all === 'object') { for (const id of Object.keys(m.all).slice(0, 40)) core.setPeer(id, m.all[id]); }
       else if (m.t === 'p' && typeof m.id === 'string') core.setPeer(m.id, m.d);
       else if (m.t === 'l' && typeof m.id === 'string') core.delPeer(m.id);
-    });
+    };
+    c.on('data', m => { const ns = window.__NETSIM; if (!ns) return onData(m); if (Math.random() < (ns.loss || 0) && m && m.t === 'p') return; setTimeout(() => onData(m), (ns.delay || 0) + Math.random() * (ns.jitter || 0)); });
     c.on('close', lost); c.on('error', lost);
   });
 }
@@ -1390,7 +1436,7 @@ async function joinGame(code, title, asHost) {
   if (!/^[a-z0-9]{4,8}$/.test(code)) { $('lobbymsg').textContent = 'Codes are 5 letters and numbers.'; return; }
   joining = true; $('lobbymsg').textContent = asHost ? 'Starting your game…' : 'Connecting to the game…';
   let nr = null, err = '';
-  if (await ensureMainPeer()) { try { nr = asHost ? await hostRoom(PFX + 'g-' + code) : await guestRoom(PFX + 'g-' + code); } catch (e) { err = e; } } else err = 'offline';
+  if (await ensureMainPeer()) { try { nr = asHost ? await hostRoom(PFX + 'g-' + code) : await guestRoom(PFX + 'g-' + code, false); } catch (e) { err = e; } } else err = 'offline';
   joining = false;
   if (!nr) {
     $('lobbymsg').textContent = err === 'notfound' ? 'No game with that code is running. It may have ended.' : err === 'taken' ? 'That code is in use. Try again.' : err === 'offline' ? 'Could not reach the matchmaking server. Check your connection.' : 'Could not connect to that game. Some office or school networks block direct connections between players.';
@@ -1476,7 +1522,8 @@ async function connectLobby() {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function setStatus() {
   const n = remotes.size;
-  $('status').textContent = !net ? 'Solo practice' : netTitle + (net.host ? ' (you host)' : net.route === 'relay' ? ' (via relay)' : net.route === 'direct' ? ' (direct)' : '') + ', ' + (n ? (n + 1) + ' players' : 'waiting for others');
+  const conn = !net ? '' : net.host ? 'you host' : [net.route === 'relay' ? 'via relay' : net.route === 'direct' ? 'direct' : '', net.rtt ? Math.round(net.rtt) + ' ms' : ''].filter(Boolean).join(', ');
+  $('status').textContent = !net ? 'Solo practice' : netTitle + (conn ? ' (' + conn + ')' : '') + ', ' + (n ? (n + 1) + ' players' : 'waiting for others');
   $('leave').textContent = net ? 'Leave game' : 'Back to lobby';
 }
 function renderRoster() {
@@ -1509,7 +1556,7 @@ function updateHud() {
 function updateLabels() {
   for (const rp of remotes.values()) {
     const el = rp.label;
-    _a.copy(rp.seat ? vehicles[rp.seat.v].pos : rp.pos); _a.y += rp.seat ? (rp.seat.k === 'd' ? 2.3 : 2.9) : 2.25;
+    _a.copy(rp.seat ? vehicles[rp.seat.v].rpos : rp.pos); _a.y += rp.seat ? (rp.seat.k === 'd' ? 2.3 : 2.9) : 2.25;
     _a.project(camera);
     const mine = me.seat && rp.seat && rp.seat.v === me.seat.v;
     const vis = !mine && _a.z < 1 && Math.abs(_a.x) < 1.1 && Math.abs(_a.y) < 1.1 && camera.position.distanceTo(rp.pos) < 160;
@@ -1542,11 +1589,11 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   step(dt, now);
+  if (window.__NORENDER) return;
   if (composer) composer.render(); else renderer.render(scene, camera);
 }
 function step(dt, now) {
   updatePhysics(dt);
-  for (const v of vehicles) if (v.mode === 'remote') updateRemoteVehicle(v, dt, now);
   updateFoot(dt);
   updateRemotes(dt);
   for (const v of vehicles) updateVehicleVisual(v, dt);

@@ -21,6 +21,15 @@ Players connect over WebRTC using [PeerJS](https://peerjs.com/). PeerJS's free c
 
 For a dedicated relay quota, sign up for a free Metered Open Relay account and paste your credentials URL into `METERED_TURN_URL` near the networking code in `index.html`.
 
+### Netcode
+
+- Each buggy is simulated by its driver's browser. Everyone else runs the same physics locally on that buggy, using the driver's latest controls: every update is timestamped on a clock shared with the host, fast-forwarded by its age, and simulated between updates, so wheels and suspension follow the terrain instead of gliding between points.
+- Corrections fade in through a critically damped spring, so on-screen speed never jumps; only big teleports snap.
+- Rendering interpolates between 120 Hz physics steps, so every buggy moves smoothly at any frame rate.
+- Updates go out 20 times a second, and immediately when a driver's inputs change. Game traffic is unordered, so one lost packet never stalls the rest, and stale updates are dropped.
+- Players on foot are predicted from their velocity and kept planted on the ground.
+
+
 Limits: if the host leaves, that game ends; networks that block all WebRTC traffic (some offices, schools and VPNs) still cannot connect; scores are reported by each player's own browser.
 
 ## Models
