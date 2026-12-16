@@ -635,7 +635,7 @@ function stepVehicle(v, ctrl, dt) {
       _n.subVectors(_p, s.c); const d = _n.length(); if (d < s.r && d > 1e-3) { _n.multiplyScalar(1 / d); const vn = contactImpulse(v, _p, _n, s.r - d, 0.2, 0.12); if (vn < -4) bump(v, _p, -vn); }
     }
     for (const o of vehicles) {
-      if (o === v) continue;
+      if (o === v || o === v.self) continue;
       _ofw.set(0, 0, 1).applyQuaternion(o.q);
       for (const k of [-1.1, 1.1]) {
         _oc.copy(o.pos).addScaledVector(_ofw, k);
@@ -913,7 +913,7 @@ function updatePhysics(pdt, dt = pdt) {
   physAcc = Math.min(physAcc + pdt, 0.25);
   const nowMs = performance.now();
   for (const v of vehicles) {
-    if (v.mode === 'remote') { if (nowMs - v.netAt > 450 && (v.ctrl.th || v.ctrl.st || v.ctrl.hb)) v.ctrl = { th: 0, st: 0, hb: 0 }; continue; }
+    if (v.mode === 'remote') { if (nowMs - v.netAt > 1500 && (v.ctrl.th || v.ctrl.st || v.ctrl.hb)) v.ctrl = { th: 0, st: 0, hb: 0 }; continue; }
     const c = vehicleControls(v);
     if (c.th || c.st || c.hb) v.sleep = false;
   }
@@ -924,6 +924,9 @@ function updatePhysics(pdt, dt = pdt) {
       v.prevPos.copy(v.pos); v.prevQ.copy(v.q);
       stepVehicle(v, v.ctrl, PH.dt);
     }
+    resimming = true;
+    for (const v of vehicles) if (v.ghost && v.mode === 'local' && !v.ghost.idle) stepVehicle(v.ghost, v.ghost.ctrl, PH.dt);
+    resimming = false;
   }
   const a = physAcc / PH.dt, k = Math.exp(-dt / 0.11);
   for (const v of vehicles) {
@@ -1110,7 +1113,7 @@ function vstate(st, ts) {
   if (!st || typeof st !== 'object') return null;
   const p = arr(st.p, 3), q = arr(st.q, 4), vv = arr(st.v, 3), w = arr(st.w, 3);
   if (!p || !q || !vv || !w || !Number.isFinite(st.e)) return null;
-  return { e: st.e | 0, ts: Number.isFinite(ts) ? ts : NaN, p: new V3(...p), q: new THREE.Quaternion(...q).normalize(), v: new V3(...vv), w: new V3(...w), s: clamp(fin(st.s), -0.7, 0.7), b: !!st.b,
+  return { e: st.e | 0, ts: Number.isFinite(st.ts) ? st.ts : Number.isFinite(ts) ? ts : NaN, p: new V3(...p), q: new THREE.Quaternion(...q).normalize(), v: new V3(...vv), w: new V3(...w), s: clamp(fin(st.s), -0.7, 0.7), b: !!st.b,
     t: clamp(fin(st.t), -1, 1), st: clamp(fin(st.st), -1, 1), hb: st.hb ? 1 : 0, x: arr(st.x, 4) ? st.x.map(n => clamp(n, 0, 1.2)) : null };
 }
 function upsertRemote(p, now) {
@@ -1184,45 +1187,124 @@ function adoptOrphans(now) {
   if (any) publish(true);
 }
 const NETSTAT = { fb: 0, fm: 0, im: 0 };
-const q1 = x => Math.round(x * 10) / 10, q3 = x => Math.round(x * 1000) / 1000;
-// Fast wire format: [ts, [[id, epoch, px,py,pz, qx,qy,qz,qw, vx,vy,vz, wx,wy,wz, steer, ctrl, s0,s1,s2,s3, brake], ...], foot|0, gun|0]
-function encodeFast() {
-  const O = [];
-  for (const v of vehicles) if (v.mode === 'local' && v.myEpoch != null) {
-    const c = v.ctrl;
-    O.push([v.id, v.myEpoch, r2(v.pos.x), r2(v.pos.y), r2(v.pos.z), q3(v.q.x), q3(v.q.y), q3(v.q.z), q3(v.q.w), q1(v.vel.x), q1(v.vel.y), q1(v.vel.z), r2(v.w.x), r2(v.w.y), r2(v.w.z), r2(v.steer),
-      ((c.th || 0) + 1) * 9 + ((c.st || 0) + 1) * 3 + (c.hb ? 1 : 0), r2(v.prevX[0]), r2(v.prevX[1]), r2(v.prevX[2]), r2(v.prevX[3]), v.braking ? 1 : 0]);
-  }
-  const v = myVeh();
-  const f = me.seat ? 0 : [r2(me.pos.x), r2(me.pos.y), r2(me.pos.z), r2(me.yaw), q1(me.vx), q1(me.vz), q1(me.vy), me.ground ? 1 : 0, q1(me.spd)];
-  const g = v && me.seat.k === 'g' ? [q3(v.tYaw), q3(v.tPitch), (mouseL || keys.has('KeyF')) && !v.over ? 1 : 0, r2(v.spin), r2(v.heat)] : 0;
-  return [Math.round(syncNow()), O, f, g];
+const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
+const i16 = x => clamp(Math.round(x), -32767, 32767);
+const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
+const unb64 = str => { try { const s = atob(str); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; } catch (e) { return null; } };
+// quaternion "smallest three": 2-bit index of the largest component + three 10-bit components = 4 bytes
+const QS = 0.70710678;
+function packQuat(q) {
+  const c = [q.x, q.y, q.z, q.w]; let i = 0; for (let k = 1; k < 4; k++) if (Math.abs(c[k]) > Math.abs(c[i])) i = k;
+  const sg = c[i] < 0 ? -1 : 1, o = []; for (let k = 0; k < 4; k++) if (k !== i) o.push(clamp(Math.round((c[k] * sg / QS + 1) * 511.5), 0, 1023));
+  return ((i << 30) | (o[0] << 20) | (o[1] << 10) | o[2]) >>> 0;
 }
-function decodeFast(F) {
-  const out = { ts: F[0], o: {}, f: null, g: null }, fin_ = a => Array.isArray(a) && a.every(Number.isFinite);
-  for (const a of (Array.isArray(F[1]) ? F[1] : []).slice(0, 4)) {
-    if (!fin_(a) || a.length < 22) continue;
-    const code = clamp(a[16] | 0, 0, 26);
-    out.o['v' + (a[0] | 0)] = { e: a[1], p: [a[2], a[3], a[4]], q: [a[5], a[6], a[7], a[8]], v: [a[9], a[10], a[11]], w: [a[12], a[13], a[14]], s: a[15],
-      t: Math.floor(code / 9) - 1, st: Math.floor((code % 9) / 3) - 1, hb: code % 3 ? 1 : 0, x: [a[17], a[18], a[19], a[20]], b: a[21] };
+function unpackQuat(u) {
+  const i = u >>> 30, o = [(u >>> 20) & 1023, (u >>> 10) & 1023, u & 1023].map(n => (n / 511.5 - 1) * QS);
+  const big = Math.sqrt(Math.max(0, 1 - o[0] * o[0] - o[1] * o[1] - o[2] * o[2])), c = []; let j = 0;
+  for (let k = 0; k < 4; k++) c.push(k === i ? big : o[j++]);
+  return c;
+}
+// Packet: u8 flags (1 foot, 2 gun, 4 firing) | u8 vehicle count | u32 ts | u8 owned-vehicle bitmask | vehicles x31 B | foot 16 B | gun 6 B
+const VREC = 31;
+function encodeFast(sendV, sendF, sendG, mask) {
+  const vs = sendV, n = 7 + vs.length * VREC + (sendF ? 16 : 0) + (sendG ? 6 : 0);
+  const b = new ArrayBuffer(n), d = new DataView(b); let o = 7;
+  d.setUint8(6, mask & 255);
+  const v0 = myVeh(), firing = sendG && (mouseL || keys.has('KeyF')) && !v0.over;
+  d.setUint8(0, (sendF ? 1 : 0) | (sendG ? 2 : 0) | (firing ? 4 : 0)); d.setUint8(1, vs.length); d.setUint32(2, Math.max(0, Math.round(syncNow())) >>> 0, true);
+  for (const v of vs) {
+    const c = v.ctrl;
+    d.setUint8(o, v.id); d.setUint16(o + 1, v.myEpoch & 0xffff, true);
+    d.setInt16(o + 3, i16(v.pos.x * 100), true); d.setInt16(o + 5, i16(v.pos.y * 100), true); d.setInt16(o + 7, i16(v.pos.z * 100), true);
+    d.setUint32(o + 9, packQuat(v.q), true);
+    d.setInt16(o + 13, i16(v.vel.x * 100), true); d.setInt16(o + 15, i16(v.vel.y * 100), true); d.setInt16(o + 17, i16(v.vel.z * 100), true);
+    d.setInt16(o + 19, i16(v.w.x * 1000), true); d.setInt16(o + 21, i16(v.w.y * 1000), true); d.setInt16(o + 23, i16(v.w.z * 1000), true);
+    d.setInt8(o + 25, clamp(Math.round(v.steer * 100), -127, 127));
+    d.setUint8(o + 26, (((c.th || 0) + 1) * 9 + ((c.st || 0) + 1) * 3 + (c.hb ? 1 : 0)) | (v.braking ? 128 : 0));
+    for (let k = 0; k < 4; k++) d.setUint8(o + 27 + k, clamp(Math.round(v.prevX[k] / 0.005), 0, 255));
+    o += VREC;
   }
-  const f = F[2]; if (fin_(f) && f.length >= 9) out.f = { p: [f[0], f[1], f[2]], y: f[3], v: [f[4], f[5]], vy: f[6], g: f[7], m: f[8] };
-  const g = F[3]; if (fin_(g) && g.length >= 5) out.g = { y: g[0], p: g[1], f: g[2], s: g[3], h: g[4] };
+  if (sendF) {
+    d.setInt16(o, i16(me.pos.x * 100), true); d.setInt16(o + 2, i16(me.pos.y * 100), true); d.setInt16(o + 4, i16(me.pos.z * 100), true);
+    d.setInt16(o + 6, i16(wrapA(me.yaw) * 1000), true); d.setInt16(o + 8, i16(me.vx * 100), true); d.setInt16(o + 10, i16(me.vz * 100), true); d.setInt16(o + 12, i16(me.vy * 100), true);
+    d.setUint8(o + 14, me.ground ? 1 : 0); d.setUint8(o + 15, clamp(Math.round(me.spd * 10), 0, 255)); o += 16;
+  }
+  if (sendG) {
+    d.setInt16(o, i16(wrapA(v0.tYaw) * 1000), true); d.setInt16(o + 2, i16(v0.tPitch * 1000), true);
+    d.setUint8(o + 4, clamp(Math.round(v0.spin * 255), 0, 255)); d.setUint8(o + 5, clamp(Math.round(v0.heat * 255), 0, 255));
+  }
+  return new Uint8Array(b);
+}
+function decodeFast(u8) {
+  if (!(u8 instanceof Uint8Array) || u8.length < 7) return null;
+  const d = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), fl = d.getUint8(0), nv = d.getUint8(1);
+  const need = 7 + nv * VREC + (fl & 1 ? 16 : 0) + (fl & 2 ? 6 : 0); if (nv > 4 || u8.length < need) return null;
+  const out = { ts: d.getUint32(2, true), mask: d.getUint8(6), o: {}, f: null, g: null }; let o = 7;
+  for (let k = 0; k < nv; k++) {
+    const code = d.getUint8(o + 26), cc = clamp(code & 127, 0, 26), x = [];
+    for (let j = 0; j < 4; j++) x.push(d.getUint8(o + 27 + j) * 0.005);
+    out.o['v' + d.getUint8(o)] = { ts: out.ts, e: d.getUint16(o + 1, true), p: [d.getInt16(o + 3, true) / 100, d.getInt16(o + 5, true) / 100, d.getInt16(o + 7, true) / 100], q: unpackQuat(d.getUint32(o + 9, true)),
+      v: [d.getInt16(o + 13, true) / 100, d.getInt16(o + 15, true) / 100, d.getInt16(o + 17, true) / 100], w: [d.getInt16(o + 19, true) / 1000, d.getInt16(o + 21, true) / 1000, d.getInt16(o + 23, true) / 1000],
+      s: d.getInt8(o + 25) / 100, t: Math.floor(cc / 9) - 1, st: Math.floor((cc % 9) / 3) - 1, hb: cc % 3 ? 1 : 0, x, b: code & 128 ? 1 : 0 };
+    o += VREC;
+  }
+  if (fl & 1) { out.f = { p: [d.getInt16(o, true) / 100, d.getInt16(o + 2, true) / 100, d.getInt16(o + 4, true) / 100], y: d.getInt16(o + 6, true) / 1000, v: [d.getInt16(o + 8, true) / 100, d.getInt16(o + 10, true) / 100], vy: d.getInt16(o + 12, true) / 100, g: d.getUint8(o + 14), m: d.getUint8(o + 15) / 10 }; o += 16; }
+  if (fl & 2) out.g = { y: d.getInt16(o, true) / 1000, p: d.getInt16(o + 2, true) / 1000, f: fl & 4 ? 1 : 0, s: d.getUint8(o + 4) / 255, h: d.getUint8(o + 5) / 255 };
   return out;
 }
-let lastInfoStr = '', lastInfoAt = 0;
+// Dead reckoning on the sender: a ghost copy of each owned buggy is simulated exactly as other players predict it,
+// starting from the (quantized) state last sent. A new update goes out only when reality drifts from the ghost.
+function makeGhost(v) { return { self: v, id: v.id, pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), w: new V3(), steer: 0, prevX: [0, 0, 0, 0], dist: [0, 0, 0, 0], comp: [0, 0, 0, 0], wOff: [0, 0, 0, 0], wVel: [0, 0, 0, 0], wSlip: [0, 0, 0, 0], contacts: 0, ctrl: { th: 0, st: 0, hb: 0 }, braking: false, sleep: false, idle: true }; }
+function syncGhost(v, st) {
+  const g = v.ghost || (v.ghost = makeGhost(v));
+  g.pos.fromArray(st.p); g.q.set(st.q[0], st.q[1], st.q[2], st.q[3]).normalize(); g.vel.fromArray(st.v); g.w.fromArray(st.w); g.steer = st.s;
+  for (let k = 0; k < 4; k++) g.prevX[k] = st.x[k];
+  g.ctrl = { th: st.t, st: st.st, hb: st.hb }; g.idle = false;
+}
+const _ga = new THREE.Quaternion();
+let lastInfoStr = '', lastInfoAt = 0, lastFoot = null, lastGun = null, burst = 0, lastBurst = 0;
 function publish(force) {
   if (!net) return;
   const now = performance.now();
   const info = { n: me.name, c: me.color, sc: me.score, s: me.seat ? { v: me.seat.v, k: me.seat.k, t: me.seat.t } : null, h: me.hits };
   const is = JSON.stringify(info);
   if (is !== lastInfoStr || now - lastInfoAt > 3000) { lastInfoStr = is; lastInfoAt = now; if (net.info) net.info(info); else net.presence(info).catch(() => { }); }
-  const v = myVeh();
-  const moving = vehicles.some(x => x.mode === 'local' && x.myEpoch != null && !x.sleep) || (!me.seat && (me.spd > 0.05 || !me.ground)) || (v && me.seat.k === 'g');
-  const gap = inputDirty ? 15 : moving ? 33 : 250;
-  if (!force && now - lastPub < gap) return;
-  lastPub = now; inputDirty = false;
-  if (net.fast) net.fast(encodeFast());
+  if (!net.fast || now - lastPub < 15) return;
+  const owned = vehicles.filter(x => x.mode === 'local' && x.myEpoch != null), v0 = myVeh(), gun = !!(v0 && me.seat.k === 'g');
+  const moving = owned.some(x => !x.sleep) || (!me.seat && (me.spd > 0.05 || !me.ground)) || gun;
+  const driven = v0 && me.seat.k === 'd' ? v0 : null, sendV = [];
+  let why = '';
+  for (const v of owned) {
+    const g = v.ghost; let r = force ? 'force' : '';
+    if (!r && (!g || g.idle || g.epoch !== v.myEpoch)) r = 'new';
+    if (!r && (v.pos.distanceToSquared(g.pos) > 0.05 * 0.05 || v.q.angleTo(g.q) > 0.02 || v.vel.distanceToSquared(g.vel) > 0.35 * 0.35)) r = 'drift';
+    if (!r && v === driven && inputDirty) r = 'input';
+    if (!r && v === driven && burst > 0 && now - lastBurst > 45) r = 'burst';
+    if (!r && now - (v.sentAt || 0) > (v.sleep ? 1000 : 300)) r = 'heartbeat';
+    if (r) { sendV.push(v); if (!why || r === 'input') why = r; }
+  }
+  let foot = false;
+  if (!me.seat) {
+    if (!lastFoot || force || now - lastFoot.at > 600) foot = true;
+    else { const age = (syncNow() - lastFoot.ts) / 1000; foot = Math.hypot(me.pos.x - (lastFoot.x + lastFoot.vx * age), me.pos.z - (lastFoot.z + lastFoot.vz * age)) > 0.12 || Math.abs(angDiff(me.yaw, lastFoot.yaw)) > 0.12 || Math.hypot(me.vx - lastFoot.vx, me.vz - lastFoot.vz) > 0.3 || me.ground !== lastFoot.g || Math.abs(me.pos.y - lastFoot.y) > 0.25; }
+    if (foot && !why) why = 'foot';
+  }
+  let gunNeed = false;
+  if (gun) {
+    const f = (mouseL || keys.has('KeyF')) && !v0.over;
+    gunNeed = force || !lastGun || now - lastGun.at > 500 || Math.abs(angDiff(v0.tYaw, lastGun.y)) > 0.012 || Math.abs(v0.tPitch - lastGun.p) > 0.012 || f !== lastGun.f || Math.abs(v0.spin - lastGun.s) > 0.12 || Math.abs(v0.heat - lastGun.h) > 0.12;
+    if (gunNeed && !why) why = 'gun';
+  }
+  if (!why) return;
+  NETSTAT.why = NETSTAT.why || {}; NETSTAT.why[why] = (NETSTAT.why[why] || 0) + 1;
+  if (why === 'input') burst = 2; else if (sendV.includes(driven) && burst > 0 && now - lastBurst > 45) burst--;
+  lastBurst = now; lastPub = now; inputDirty = false;
+  let mask = 0; for (const v of owned) mask |= 1 << v.id;
+  const pkt = encodeFast(sendV, !me.seat, gun, mask), dec = decodeFast(pkt);
+  for (const v of sendV) { const st = dec.o['v' + v.id]; if (st) { syncGhost(v, st); v.ghost.epoch = v.myEpoch; v.sentAt = now; } }
+  if (!me.seat) { if (foot || !lastFoot) lastFoot = { at: now, ts: dec.ts, x: me.pos.x, z: me.pos.z, y: me.pos.y, vx: me.vx, vz: me.vz, yaw: me.yaw, g: me.ground }; } else lastFoot = null;
+  if (gun) { if (gunNeed || !lastGun) lastGun = { at: now, y: v0.tYaw, p: v0.tPitch, f: !!(dec.g && dec.g.f), s: v0.spin, h: v0.heat }; } else lastGun = null;
+  net.fast(pkt);
 }
 function updateRemotes(dt) {
   for (const rp of remotes.values()) {
@@ -1260,6 +1342,7 @@ function resetWorld() {
   vehicles.forEach((v, i) => {
     const [x, z, yaw] = SPAWNS[i];
     v.pos.set(x, H(x, z) + 1.05, z); v.q.setFromAxisAngle(_ya, yaw); v.vel.set(0, 0, 0); v.w.set(0, 0, 0); v.prevVel.set(0, 0, 0);
+    v.ghost = null;
     v.rpos.copy(v.pos); v.rq.copy(v.q); v.prevPos.copy(v.pos); v.prevQ.copy(v.q); v.errP.set(0, 0, 0); v.errV.set(0, 0, 0); v.errQ.identity();
     Object.assign(v, { lastTs: -Infinity, netAt: 0, myEpoch: null, maxEpoch: 0, net: null, ownerPeer: null, mode: 'orphan', sleep: false, sleepT: 0, ctrl: { th: 0, st: 0, hb: 0 }, heat: 0, spin: 0, over: false, tYaw: 0, steer: 0 });
   });
@@ -1344,13 +1427,15 @@ function roomCore(myId) {
       const o = infos.get(id); if (o && iv <= o.iv) return false;
       infos.set(id, { iv, d }); core._compose(id); return true;
     },
-    setFast(id, F) {
-      if (id === myId || typeof id !== 'string' || id.length > 64 || !Array.isArray(F) || !Number.isFinite(F[0])) return false;
+    setFast(id, u8) {
+      if (id === myId || typeof id !== 'string' || id.length > 64) return false;
       if (gone.has(id) && Date.now() - gone.get(id) < 3000) return false;
-      const o = fasts.get(id); if (o && F[0] <= o.ts) return false;
-      fasts.set(id, { ts: F[0], F, d: decodeFast(F) }); core._compose(id); return true;
+      const d = decodeFast(u8); if (!d) return false;
+      const o = fasts.get(id); if (o && d.ts <= o.ts) return false;
+      if (o) for (const k in o.d.o) if (!d.o[k] && (d.mask >> +k.slice(1) & 1)) d.o[k] = o.d.o[k];
+      fasts.set(id, { ts: d.ts, raw: u8, d }); core._compose(id); return true;
     },
-    dump() { const all = {}; for (const id of peers.keys()) { const i = infos.get(id), f = fasts.get(id); all[id] = { iv: i ? i.iv : 0, d: i ? i.d : null, F: f ? f.F : null }; } return all; },
+    dump() { const all = {}; for (const id of peers.keys()) { const i = infos.get(id), f = fasts.get(id); all[id] = { iv: i ? i.iv : 0, d: i ? i.d : null, B: f ? b64(f.raw) : null }; } return all; },
     setMine(patch) { const n = Object.assign({}, mine, patch); for (const k in n) if (n[k] === null) delete n[k]; mine = Object.freeze(n); snap = null; q('u', myId); return mine; },
     fail(code) { if (dead) return; dead = true; const e = errs; ls = []; errs = []; e.forEach(f => { try { f && f({ code, message: code }); } catch (x) { } }); },
     kill() { dead = true; ls = []; errs = []; },
@@ -1362,21 +1447,25 @@ function roomCore(myId) {
 async function hostRoom(hostId) {
   const hp = await newPeer(hostId);
   const core = roomCore(mainPeer.id), conns = new Map(), seen = new Map(), fastCh = new Map();
-  let myIv = 0, myInfo = null, myF = null;
+  let myIv = 0, myInfo = null, myB = null;
   const bcast = (m, except) => { for (const [id, c] of conns) if (id !== except && c.open) { try { c.send(m); } catch (e) { } } };
-  const sendFastTo = (gid, str) => { const fc = fastCh.get(gid); if (fc && fc.readyState === 'open') { try { fc.send(str); NETSTAT.fb += str.length; NETSTAT.fm++; } catch (e) { } } else { const c = conns.get(gid); if (c && c.open) { try { c.send({ t: 'U', s: str }); } catch (e) { } } } };
-  const relayFast = (from, str) => { const msg = '[' + JSON.stringify(from) + ',' + str + ']'; for (const gid of conns.keys()) if (gid !== from) sendFastTo(gid, msg); };
-  const onFast = (id, str) => { if (!conns.has(id) || typeof str !== 'string' || str.length > 2000) return; seen.set(id, Date.now()); let F; try { F = JSON.parse(str); } catch (e) { return; } if (core.setFast(id, F)) relayFast(id, str); };
+  const slotOf = new Map([[core.myId, 0]]); let nextSlot = 1;
+  const sendFastTo = (gid, u8) => { const fc = fastCh.get(gid); if (fc && fc.readyState === 'open') { try { fc.send(u8); } catch (e) { } } else { const c = conns.get(gid); if (c && c.open) { try { c.send({ t: 'U', b: b64(u8) }); } catch (e) { } } } };
+  const relayFast = (from, u8) => { const sl = slotOf.get(from); if (sl == null) return; const out = new Uint8Array(u8.length + 1); out[0] = sl; out.set(u8, 1); for (const gid of conns.keys()) if (gid !== from) sendFastTo(gid, out); };
+  const onFast = (id, data) => { if (!conns.has(id)) return; const u8 = data instanceof ArrayBuffer ? new Uint8Array(data) : data instanceof Uint8Array ? data : null; if (!u8 || u8.length > 400) return; seen.set(id, Date.now()); if (core.setFast(id, u8)) relayFast(id, u8); };
   const drop = (id, c) => { if (conns.get(id) === c) { conns.delete(id); seen.delete(id); fastCh.delete(id); core.delPeer(id); bcast({ t: 'l', id }); } try { c.close(); } catch (e) { } };
   hp.on('connection', c => {
     c.on('open', () => {
       if (core.dead || conns.size >= 15) { try { c.close(); } catch (e) { } return; }
       const old = conns.get(c.peer); if (old && old !== c) { try { old.close(); } catch (e) { } }
       conns.set(c.peer, c); seen.set(c.peer, Date.now());
-      try { const fc = c.peerConnection.createDataChannel('fast', { negotiated: true, id: 1000, ordered: false, maxRetransmits: 0 }); fc.onmessage = e => onFast(c.peer, e.data); fastCh.set(c.peer, fc); } catch (e) { }
+      try { const fc = c.peerConnection.createDataChannel('fast', { negotiated: true, id: 1000, ordered: false, maxRetransmits: 0 }); fc.binaryType = 'arraybuffer'; fc.onmessage = e => onFast(c.peer, e.data); fastCh.set(c.peer, fc); } catch (e) { }
+      if (!slotOf.has(c.peer)) { slotOf.set(c.peer, nextSlot); nextSlot = nextSlot >= 250 ? 1 : nextSlot + 1; }
+      bcast({ t: 'slot', id: c.peer, n: slotOf.get(c.peer) }, c.peer);
       const all = {}; for (const p of core.peers()) all[p.peer] = p.presence;
-      const game = core.dump(); game[core.myId] = { iv: myIv, d: myInfo, F: myF };
-      try { c.send({ t: 's', all, game }); } catch (e) { }
+      const game = core.dump(); game[core.myId] = { iv: myIv, d: myInfo, B: myB ? b64(myB) : null };
+      const slots = {}; for (const [id, n] of slotOf) slots[id] = n;
+      try { c.send({ t: 's', all, game, slots }); } catch (e) { }
     });
     c.on('data', m => {
       if (conns.get(c.peer) !== c || !m || typeof m !== 'object') return;
@@ -1384,7 +1473,7 @@ async function hostRoom(hostId) {
       if (m.t === 'q' && Number.isFinite(m.c)) { try { c.send({ t: 'a', c: m.c, h: performance.now() }); } catch (e) { } return; }
       if (m.t === 'p' && m.d && typeof m.d === 'object') { if (JSON.stringify(m.d).length > 6000) return; if (core.setPeer(c.peer, m.d)) bcast({ t: 'p', id: c.peer, d: m.d }, c.peer); }
       else if (m.t === 'i' && m.d && typeof m.d === 'object') { if (JSON.stringify(m.d).length > 3000) return; if (core.setInfo(c.peer, m.iv, m.d)) bcast({ t: 'i', id: c.peer, iv: m.iv, d: m.d }, c.peer); }
-      else if (m.t === 'u' && typeof m.s === 'string') onFast(c.peer, m.s);
+      else if (m.t === 'u' && typeof m.b === 'string') { const u8 = unb64(m.b); if (u8) onFast(c.peer, u8); }
     });
     c.on('close', () => drop(c.peer, c)); c.on('error', () => drop(c.peer, c));
   });
@@ -1393,7 +1482,7 @@ async function hostRoom(hostId) {
   return {
     host: true, rtt: 0, clock: () => performance.now(),
     info(d) { if (core.dead) return; myInfo = d; myIv++; bcast({ t: 'i', id: core.myId, iv: myIv, d }); NETSTAT.im++; },
-    fast(F) { if (core.dead) return; myF = F; const str = JSON.stringify(F), msg = '[' + JSON.stringify(core.myId) + ',' + str + ']'; for (const gid of conns.keys()) sendFastTo(gid, msg); },
+    fast(u8) { if (core.dead) return; myB = u8; const out = new Uint8Array(u8.length + 1); out[0] = 0; out.set(u8, 1); for (const gid of conns.keys()) sendFastTo(gid, out); NETSTAT.fb += u8.length; NETSTAT.fm++; },
     presence(patch) { if (core.dead) return Promise.reject({ code: 'invalid_argument' }); const d = core.setMine(patch); bcast({ t: 'p', id: core.myId, d }); return Promise.resolve(); },
     onPeers: core.onPeers, peers: core.peers, connected: () => !core.dead,
     leave() { clearInterval(beat); core.kill(); for (const c of conns.values()) { try { c.close(); } catch (e) { } } setTimeout(() => { try { hp.destroy(); } catch (e) { } }, 150); return Promise.resolve(); }
@@ -1402,8 +1491,9 @@ async function hostRoom(hostId) {
 function guestRoom(hostId, reliable = true) {
   return new Promise((res, rej) => {
     const core = roomCore(mainPeer.id); let c, fc = null, opened = false, last = Date.now(), beat = 0, pinger = 0, off = 0, synced = false, rtt = 0, myIv = 0; const samples = [];
-    const onFastMsg = str => { last = Date.now(); if (typeof str !== 'string' || str.length > 2200) return; let a; try { a = JSON.parse(str); } catch (e) { return; } if (Array.isArray(a) && typeof a[0] === 'string') core.setFast(a[0], a[1]); };
-    const fastIn = str => { const ns = window.__NETSIM; if (!ns) return onFastMsg(str); if (Math.random() < (ns.loss || 0)) return; setTimeout(() => onFastMsg(str), (ns.delay || 0) + Math.random() * (ns.jitter || 0)); };
+    const idOf = new Map();
+    const onFastMsg = data => { last = Date.now(); const u8 = data instanceof ArrayBuffer ? new Uint8Array(data) : data instanceof Uint8Array ? data : null; if (!u8 || u8.length < 2 || u8.length > 401) return; const id = idOf.get(u8[0]); if (id) core.setFast(id, u8.subarray(1)); };
+    const fastIn = data => { const ns = window.__NETSIM; if (!ns) return onFastMsg(data); if (Math.random() < (ns.loss || 0)) return; setTimeout(() => onFastMsg(data), (ns.delay || 0) + Math.random() * (ns.jitter || 0)); };
     try { c = mainPeer.connect(hostId, { serialization: 'json', reliable }); } catch (e) { rej('fail'); return; }
     const t = setTimeout(() => { done(); try { c.close(); } catch (e) { } rej('timeout'); }, 22000);
     const onPErr = e => { if (!opened && e && e.type === 'peer-unavailable' && String(e.message || '').includes(hostId)) { done(); rej('notfound'); } };
@@ -1412,7 +1502,7 @@ function guestRoom(hostId, reliable = true) {
     const lost = () => { clearInterval(beat); clearInterval(pinger); if (opened) core.fail('upstream_error'); };
     c.on('open', () => {
       opened = true; done(); last = Date.now();
-      try { fc = c.peerConnection.createDataChannel('fast', { negotiated: true, id: 1000, ordered: false, maxRetransmits: 0 }); fc.onmessage = e => fastIn(e.data); } catch (e) { fc = null; }
+      try { fc = c.peerConnection.createDataChannel('fast', { negotiated: true, id: 1000, ordered: false, maxRetransmits: 0 }); fc.binaryType = 'arraybuffer'; fc.onmessage = e => fastIn(e.data); } catch (e) { fc = null; }
       beat = setInterval(() => { if (core.dead) return clearInterval(beat); if (c.open) { try { c.send({ t: 'h' }); } catch (e) { } } if (Date.now() - last > 10000) { try { c.close(); } catch (e) { } lost(); } }, 2000);
       let pings = 0; const ping = () => { const m = { t: 'q', c: performance.now() }, ns = window.__NETSIM, go = () => { if (c.open) { try { c.send(m); } catch (e) { } } }; if (ns) setTimeout(go, (ns.delay || 0) + Math.random() * (ns.jitter || 0)); else go(); };
       ping(); pinger = setInterval(() => { if (core.dead) return clearInterval(pinger); pings++; if (pings < 10 || pings % 8 === 0) ping(); }, 250);
@@ -1433,7 +1523,7 @@ function guestRoom(hostId, reliable = true) {
         host: false,
         presence(patch) { if (core.dead) return Promise.reject({ code: 'invalid_argument' }); const d = core.setMine(patch); if (c.open) { try { c.send({ t: 'p', d }); } catch (e) { } } return Promise.resolve(); },
         info(d) { if (core.dead || !c.open) return; myIv++; try { c.send({ t: 'i', iv: myIv, d }); NETSTAT.im++; } catch (e) { } },
-        fast(F) { if (core.dead) return; const str = JSON.stringify(F); if (fc && fc.readyState === 'open') { try { fc.send(str); NETSTAT.fb += str.length; NETSTAT.fm++; } catch (e) { } } else if (c.open) { try { c.send({ t: 'u', s: str }); } catch (e) { } } },
+        fast(u8) { if (core.dead) return; NETSTAT.fb += u8.length; NETSTAT.fm++; if (fc && fc.readyState === 'open') { try { fc.send(u8); } catch (e) { } } else if (c.open) { try { c.send({ t: 'u', b: b64(u8) }); } catch (e) { } } },
         onPeers: core.onPeers, peers: core.peers, connected: () => !core.dead,
         leave() { clearInterval(beat); clearInterval(pinger); core.kill(); try { fc && fc.close(); } catch (e) { } try { c.close(); } catch (e) { } return Promise.resolve(); }
       });
@@ -1448,10 +1538,14 @@ function guestRoom(hostId, reliable = true) {
         if (!synced) { off = b.est; synced = true; } else off += clamp(b.est - off, -4, 4);
         rtt = rtt ? rtt * 0.7 + r * 0.3 : r; return;
       }
-      if (m.t === 's' && m.game && typeof m.game === 'object') { for (const id of Object.keys(m.game).slice(0, 40)) { const g = m.game[id] || {}; if (g.d) core.setInfo(id, g.iv, g.d); if (g.F) core.setFast(id, g.F); } }
+      if (m.t === 's' && m.game && typeof m.game === 'object') {
+        if (m.slots && typeof m.slots === 'object') for (const id of Object.keys(m.slots).slice(0, 40)) if (Number.isInteger(m.slots[id])) idOf.set(m.slots[id], id);
+        for (const id of Object.keys(m.game).slice(0, 40)) { const g = m.game[id] || {}; if (g.d) core.setInfo(id, g.iv, g.d); if (typeof g.B === 'string') { const u8 = unb64(g.B); if (u8) core.setFast(id, u8); } }
+      }
+      else if (m.t === 'slot' && typeof m.id === 'string' && Number.isInteger(m.n)) idOf.set(m.n, m.id);
       else if (m.t === 's' && m.all && typeof m.all === 'object') { for (const id of Object.keys(m.all).slice(0, 40)) core.setPeer(id, m.all[id]); }
       else if (m.t === 'i' && typeof m.id === 'string') core.setInfo(m.id, m.iv, m.d);
-      else if (m.t === 'U' && typeof m.s === 'string') onFastMsg(m.s);
+      else if (m.t === 'U' && typeof m.b === 'string') { const u8 = unb64(m.b); if (u8) onFastMsg(u8); }
       else if (m.t === 'p' && typeof m.id === 'string') core.setPeer(m.id, m.d);
       else if (m.t === 'l' && typeof m.id === 'string') core.delPeer(m.id);
     };

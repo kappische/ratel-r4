@@ -24,10 +24,10 @@ For a dedicated relay quota, sign up for a free Metered Open Relay account and p
 ### Netcode
 
 - Each buggy is simulated by its driver's browser. Everyone else runs the same physics locally on that buggy, using the driver's latest controls: every update is timestamped on a clock shared with the host, fast-forwarded by its age, and simulated between updates, so wheels and suspension follow the terrain instead of gliding between points.
-- Motion goes out as tiny packed arrays (about 150 bytes) on a separate unreliable, unordered data channel, so a lost packet is never resent or waited for: 30 updates a second while moving, instantly when a driver's inputs change, and a few per second when idle. Names, colours, seats, scores and hits travel separately, only when they change.
-- Corrections fade in through a critically damped spring; only big teleports snap. Rendering interpolates between 120 Hz physics steps, and physics always catches up on real time after a slow frame.
-- Players on foot are predicted from their velocity and kept planted on the ground.
-- Measured with two players (weaving over bumps, handbrake drifts): remote buggies are drawn at their present position (effective delay about 0 ms) with a median error of 7 to 9 cm, on both a 50 ms and a 200 ms connection with 5% loss, using about 4 KB/s per driver.
+- Dead reckoning on the sender: the driver keeps a hidden ghost of its buggy, simulated exactly the way others predict it from the last update sent. A new update goes out only when the real buggy drifts from the ghost (more than 5 cm or about 1 degree), when the driver's inputs change (sent three times in case of loss), or on a 0.3 s heartbeat (1 s when parked). Players on foot and the gunner's aim use the same idea.
+- Updates are binary: positions to the centimetre in 16-bit integers, rotation packed into 4 bytes ("smallest three"), suspension in single bytes, and a 1-byte slot instead of the peer id. A driver's update is about 38 bytes, on a separate unreliable, unordered data channel so nothing is ever resent or waited for. Names, colours, seats, scores and hits travel separately and only when they change.
+- Corrections fade in through a critically damped spring; rendering interpolates between 120 Hz physics steps, and physics always catches up on real time after a slow frame.
+- Measured with two players (weaving over bumps, handbrake drifts): about 6 to 7 updates a second at roughly 0.25 to 0.3 KB/s per driver; remote buggies drawn at their present position with a median error of 6 to 8 cm and at worst about 0.27 m, on both a 50 ms and a 200 ms connection with 5% packet loss.
 
 ## Models
 
