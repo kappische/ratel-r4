@@ -22,7 +22,7 @@ Red and blue fuel drums explode when shot (3 hits) or rammed; blasts throw nearb
 - **On foot:** WASD move, Shift sprint, Space jump, E get into the nearest free seat
 - **Passenger:** mouse to look around
 - **Driver:** W/S gas and brake, A/D steer, Space handbrake, R flip upright
-- **Gunner:** mouse aim, hold left click to spin up and fire, right click to zoom
+- **Gunner:** mouse aim, hold left click to fire (the first round leaves on the click, and the rate climbs from 9 to 15 rounds/s as the barrels spin up), right click to zoom
 - **Anywhere:** Q swaps seats, E gets out, M mutes
 
 Click the view to capture the mouse; Esc frees it.

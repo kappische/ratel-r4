@@ -77,7 +77,7 @@ button:focus-visible,.sw button:focus-visible{outline:3px solid #fff;outline-off
   <div class="keys">
     <div><b>On foot</b><span>WASD move, Shift sprint, Space jump, E get in</span></div>
     <div><b>Driver</b><span>W/S gas and brake, A/D steer, Space handbrake, R flip upright</span></div>
-    <div><b>Gunner</b><span>Mouse aim, hold left click to spin up and fire</span></div>
+    <div><b>Gunner</b><span>Mouse aim, hold left click to fire, right click to zoom</span></div>
   </div>
   <p class="small">Q swaps seats, E gets out, M mutes, F3 shows the frame rate, G cycles graphics quality (auto by default). Click the view to capture the mouse; Esc frees it. On a phone or tablet: left stick moves or drives, drag anywhere on the right to look and aim, buttons on the right do the rest. Landscape works best.</p>
 </div></div>
@@ -1048,7 +1048,7 @@ const keys = new Set(), tkeys = new Set(), held = c => keys.has(c) || tkeys.has(
 const TOUCH = { jx: 0, jy: 0, mag: 0, on: false, last: 0 };
 let mouseL = false, mouseR = false, dragging = false, camYaw = 0, camPitch = -0.22, lastMouse = 0, started = false, shake = 0;
 const locked = () => document.pointerLockElement === canvas;
-function tryLock() { if (TOUCH.on) return; try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } catch (e) { } }
+function tryLock() { if (TOUCH.on) return; try { const r = canvas.requestPointerLock({ unadjustedMovement: true }); if (r && r.catch) r.catch(() => { try { const r2 = canvas.requestPointerLock(); if (r2 && r2.catch) r2.catch(() => { }); } catch (e) { } }); } catch (e) { } }
 addEventListener('keydown', e => {
   if (e.target && e.target.tagName === 'INPUT') return;
   if (['Space', 'ArrowUp', 'ArrowDown', 'Tab', 'F3'].includes(e.code)) e.preventDefault();
@@ -1380,6 +1380,7 @@ function fireShot(v, mine) {
   v.mesh.root.updateMatrixWorld(true);
   v.mesh.muzzle.getWorldPosition(_mz); v.mesh.tPitch.getWorldQuaternion(_wq);
   _md.set((Math.random() - 0.5) * 0.016, (Math.random() - 0.5) * 0.016, 1).normalize().applyQuaternion(_wq);
+  if (mine && _aim.p) { _sv.subVectors(_aim.p, _mz); const d = _sv.length(); if (d > 2) { _sv.multiplyScalar(1 / d); if (_sv.dot(_md) > 0.985) _md.copy(_sv).add(_ofw.set((Math.random() - 0.5) * 0.016, (Math.random() - 0.5) * 0.016, (Math.random() - 0.5) * 0.016)).normalize(); } }
   const h = castRay(_mz, _md, 420, v, {});
   spawnTracer(_mz, _md, h, mine);
   v.flashT = 0.045; gunLight.position.copy(_mz); gunLight.intensity = 30;
@@ -1390,6 +1391,8 @@ function fireShot(v, mine) {
   if (mine) sndShot(1); else sndShot(0.9, _mz.clone());
   if (mine) shake = Math.min(0.5, shake + 0.06);
 }
+// 9 rounds/s from a standstill, 15 rounds/s once the barrels are fully spun up
+const gunInterval = spin => 1 / (9 + 6 * spin);
 function updateGuns(dt) {
   for (const v of vehicles) {
     if (!v.T.gun) continue;
@@ -1401,16 +1404,16 @@ function updateGuns(dt) {
       v.mesh.tYaw.getWorldPosition(pos); pos.y += 2.35; pos.addScaledVector(dir, -4.8);
       const h = castRay(pos, dir, 420, v, _aim);
       const t = aimLocal(v, h.p);
-      v.tYaw += clamp(angDiff(v.tYaw, t.yaw), -5 * dt, 5 * dt);
-      v.tPitch += clamp(clamp(t.pitch, -0.35, 0.95) - v.tPitch, -3 * dt, 3 * dt);
+      v.tYaw += clamp(angDiff(v.tYaw, t.yaw), -18 * dt, 18 * dt);
+      v.tPitch += clamp(clamp(t.pitch, -0.35, 0.95) - v.tPitch, -12 * dt, 12 * dt);
       const trig = mouseL || held('KeyF');
-      v.spin = trig ? Math.min(1, v.spin + dt * 1.6) : Math.max(0, v.spin - dt * 0.7);
-      if (trig && v.spin > 0.65 && !v.over) { v.fireT -= dt; while (v.fireT <= 0) { v.fireT += 1 / 15; fireShot(v, true); v.heat += 0.026; if (v.heat >= 1) { v.over = true; toast('Overheated'); } } }
+      v.spin = trig ? Math.min(1, v.spin + dt * 3.5) : Math.max(0, v.spin - dt * 0.7);
+      if (trig && !v.over) { v.fireT -= dt; while (v.fireT <= 0) { v.fireT += gunInterval(v.spin); fireShot(v, true); v.heat += 0.026; if (v.heat >= 1) { v.over = true; toast('Overheated'); } } }
       else v.fireT = 0;
     } else if (occ && occ.gun) {
       const g = occ.gun;
       v.tYaw += angDiff(v.tYaw, g.y) * Math.min(1, dt * 18); v.tPitch = lerp(v.tPitch, g.p, Math.min(1, dt * 18)); v.spin = g.s;
-      if (g.f && v.spin > 0.65) { v.rfireT -= dt; while (v.rfireT <= 0) { v.rfireT += 1 / 15; fireShot(v, false); } } else v.rfireT = 0;
+      if (g.f) { v.rfireT -= dt; while (v.rfireT <= 0) { v.rfireT += gunInterval(v.spin); fireShot(v, false); } } else v.rfireT = 0;
       v.heat = g.h;
     } else {
       v.tYaw += angDiff(v.tYaw, 0) * Math.min(1, dt * 1.5); v.tPitch = lerp(v.tPitch, 0.05, Math.min(1, dt * 1.5)); v.spin = Math.max(0, v.spin - dt * 0.7);
@@ -1443,8 +1446,8 @@ function updateFoot(dt) {
   const stickWalk = !mv && !sd && TOUCH.mag > 0.12; if (stickWalk) { mv = -TOUCH.jy; sd = TOUCH.jx; }
   let dx = fx * mv - fz * sd, dz = fz * mv + fx * sd; const l = Math.hypot(dx, dz);
   const sp = held('ShiftLeft') || held('ShiftRight') || (stickWalk && TOUCH.mag > 0.94) ? 9 : stickWalk ? 5.2 * Math.min(1, 0.25 + TOUCH.mag) : 5.2;
-  if (l > 0) { dx /= l; dz /= l; me.yaw += angDiff(me.yaw, Math.atan2(dx, dz)) * Math.min(1, dt * 12); }
-  me.spd = lerp(me.spd, l > 0 ? sp : 0, Math.min(1, dt * 10));
+  if (l > 0) { dx /= l; dz /= l; me.yaw += angDiff(me.yaw, Math.atan2(dx, dz)) * Math.min(1, dt * 22); }
+  me.spd = lerp(me.spd, l > 0 ? sp : 0, 1 - Math.exp(-dt * (l > 0 ? 30 : 38)));
   me.pos.x += dx * me.spd * dt; me.pos.z += dz * me.spd * dt; me.vx = dx * me.spd; me.vz = dz * me.spd;
   if (held('Space') && me.ground) { me.vy = 5.8; me.ground = false; }
   me.vy -= 18 * dt; me.pos.y += me.vy * dt;
