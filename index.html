@@ -1216,7 +1216,9 @@ function lobbyPresence() { if (room) room.presence({ n: me.name, c: me.color, g:
 const P2P_OK = typeof window.Peer === 'function';
 // Optional: for a dedicated relay quota, paste your own free Metered Open Relay credentials URL here,
 // e.g. 'https://yourapp.metered.live/api/v1/turn/credentials?apiKey=YOUR_KEY'
-const METERED_TURN_URL = 'https://ratel.metered.live/api/v1/turn/credentials?apiKey=D6nY9a3B0WAJDjNf51zqPlt6GTJlV_yJuajGkB_ZONH4WiP4';
+const METERED_TURN_URL = '';
+// Or paste fixed relay logins from the Metered dashboard ('Show ICE Servers Array'), e.g. [{ urls: 'turn:standard.relay.metered.ca:80', username: '...', credential: '...' }]
+const METERED_ICE = [];
 let meteredState = METERED_TURN_URL ? 'pending' : 'none';
 const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 async function staticTurn() {
@@ -1236,9 +1238,10 @@ async function peerOpts() {
     try {
       const r = await fetch(METERED_TURN_URL), j = await r.json();
       const turns = Array.isArray(j) ? j.filter(x => x && x.urls && String(x.urls).includes('turn')) : [];
-      if (r.ok && turns.length) { ice.push(...turns.slice(0, 4)); meteredState = 'ok'; } else meteredState = 'bad';
-    } catch (e) { meteredState = 'bad'; }
+      if (r.ok && turns.length) { ice.push(...turns.slice(0, 4)); meteredState = 'ok'; } else meteredState = 'bad (HTTP ' + r.status + ')';
+    } catch (e) { meteredState = 'bad (no answer)'; }
   }
+  if (meteredState !== 'ok' && METERED_ICE.length) { ice.push(...METERED_ICE.slice(0, 4)); meteredState = 'ok'; }
   if (meteredState !== 'ok') { try { ice.push(...await staticTurn()); } catch (e) { } }
   PEER_OPTS = { debug: 0, config: { iceServers: ice, iceCandidatePoolSize: 1 } };
   return PEER_OPTS;
@@ -1362,7 +1365,7 @@ async function netCheck() {
     await pc.setLocalDescription(await pc.createOffer());
     await sleep(7000); pc.close();
   } catch (e) { }
-  const src = meteredState === 'ok' ? ' (Metered relay)' : meteredState === 'bad' ? ' Metered refused the relay key, so the backup relay was tried.' : '';
+  const src = meteredState === 'ok' ? ' (Metered relay)' : meteredState.startsWith('bad') ? ' Metered refused the relay key, ' + meteredState.slice(4) + ', so the backup relay was tried.' : '';
   netInfo = (!out.srflx && !out.relay ? 'Your network seems to block game connections (a firewall or VPN may be in the way).'
     : out.relay && out.sym ? 'Strict network detected: games will connect through the relay server.'
     : out.relay ? 'Network check: direct connections work, relay available as backup.'
