@@ -25,7 +25,15 @@ Red and blue fuel drums explode when shot (3 hits) or rammed; blasts throw nearb
 - **Gunner:** mouse aim, hold left click to spin up and fire, right click to zoom
 - **Anywhere:** Q swaps seats, E gets out, M mutes
 
-Click the view to capture the mouse; Esc frees it. Keyboard and mouse only.
+Click the view to capture the mouse; Esc frees it.
+
+### Phones and tablets
+
+Touch controls appear automatically (landscape works best; FULL goes fullscreen where the browser allows it).
+
+- **Left stick:** walk (push all the way to sprint), or gas/brake and steer when driving. In the gun or passenger seat it also turns the view.
+- **Drag anywhere else on the screen:** look around and aim. Works at the same time as the stick and buttons.
+- **Buttons:** JUMP / BRAKE / FIRE (changes with your seat), GET IN / OUT, GUN / SEAT / DRIVE to swap seats, FLIP (driver) or ZOOM (gunner), and SND to mute.
 
 ## Multiplayer
 

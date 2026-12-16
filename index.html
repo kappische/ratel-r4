@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Ratel R4 desert buggy</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Saira:wght@500;700;800&display=swap" rel="stylesheet">
@@ -79,7 +79,7 @@ button:focus-visible,.sw button:focus-visible{outline:3px solid #fff;outline-off
     <div><b>Driver</b><span>W/S gas and brake, A/D steer, Space handbrake, R flip upright</span></div>
     <div><b>Gunner</b><span>Mouse aim, hold left click to spin up and fire</span></div>
   </div>
-  <p class="small">Q swaps seats, E gets out, M mutes. Click the view to capture the mouse; Esc frees it. Keyboard and mouse only.</p>
+  <p class="small">Q swaps seats, E gets out, M mutes. Click the view to capture the mouse; Esc frees it. On a phone or tablet: left stick moves or drives, drag anywhere on the right to look and aim, buttons on the right do the rest. Landscape works best.</p>
 </div></div>
 
 <style>
@@ -121,6 +121,30 @@ button:focus-visible,.sw button:focus-visible{outline:3px solid #fff;outline-off
 #labels{position:fixed;inset:0;pointer-events:none;z-index:4;overflow:hidden}
 #labels div{position:absolute;transform:translate(-50%,-100%);font-size:13px;font-weight:700;color:#fff;background:rgba(20,14,9,.66);border-radius:999px;padding:1px 9px;white-space:nowrap;border-bottom:2px solid}
 @media(max-width:700px){#hint{font-size:12px;white-space:normal}#seats{bottom:76px}#spd{font-size:38px}}
+#touch{position:fixed;inset:0;z-index:6;pointer-events:none;display:none;--sl:max(16px,env(safe-area-inset-left));--sr:max(16px,env(safe-area-inset-right));--sb:max(16px,env(safe-area-inset-bottom))}
+body.touch.playing #touch{display:block}
+body.touch canvas{touch-action:none}
+body.touch{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
+#touch .stick{position:absolute;left:var(--sl);bottom:var(--sb);width:144px;height:144px;border-radius:50%;background:rgba(30,16,6,.26);border:2px solid rgba(255,255,255,.32);pointer-events:auto;touch-action:none}
+#touch .knob{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px 0 0 -31px;border-radius:50%;background:rgba(255,255,255,.6);box-shadow:0 2px 8px rgba(0,0,0,.25)}
+#touch .tb{position:absolute;pointer-events:auto;touch-action:none;width:62px;height:62px;border-radius:50%;border:2px solid rgba(255,255,255,.45);background:rgba(30,16,6,.38);color:#fff;font:800 12px Saira,sans-serif;letter-spacing:.04em;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.05}
+#touch .tb.big{width:86px;height:86px;font-size:14px}
+#touch .tb.sm{width:46px;height:46px;font-size:10px}
+#touch .tb.on,#touch .tb.lit{background:rgba(255,128,32,.78);border-color:#fff}
+#touch .tb.off{display:none}
+#tMain{right:var(--sr);bottom:var(--sb)}
+#tUse{right:calc(var(--sr) + 100px);bottom:var(--sb)}
+#tSwap{right:var(--sr);bottom:calc(var(--sb) + 100px)}
+#tAlt{right:calc(var(--sr) + 86px);bottom:calc(var(--sb) + 84px)}
+#tSnd{left:var(--sl);bottom:calc(var(--sb) + 156px)}
+#tFs{left:calc(var(--sl) + 56px);bottom:calc(var(--sb) + 156px)}
+body.touch #hint,body.touch #lock{display:none!important}
+body.touch #gauge{right:50%;transform:translateX(50%);bottom:auto;top:max(10px,env(safe-area-inset-top));text-align:center}
+body.touch #seats{bottom:max(14px,env(safe-area-inset-bottom));font-size:12px}
+body.touch #tl{transform:scale(.78);transform-origin:top left}
+body.touch #seats>div{white-space:nowrap}
+@media(orientation:portrait){body.touch #seats{bottom:auto;top:calc(max(10px,env(safe-area-inset-top)) + 162px)}body.touch #gauge{top:auto;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 176px)}}
+@media(max-height:430px){#touch .stick{width:124px;height:124px}#touch .tb.big{width:76px;height:76px}}
 </style>
 <div id="labels"></div>
 <div class="hud" id="tl">
@@ -133,6 +157,15 @@ button:focus-visible,.sw button:focus-visible{outline:3px solid #fff;outline-off
 <div class="hud" id="lock">Click to capture the mouse</div>
 <div class="hud" id="seats"></div>
 <div class="hud" id="gauge" style="display:none"><div id="spd"></div><div id="gunbox"><div class="bar"><i id="heat"></i></div><div id="gunlbl">Barrel heat</div></div></div>
+<div id="touch" aria-hidden="true">
+  <div class="stick" id="tStick"><div class="knob" id="tKnob"></div></div>
+  <div class="tb big" id="tMain">JUMP</div>
+  <div class="tb" id="tUse">IN</div>
+  <div class="tb" id="tSwap">SEAT</div>
+  <div class="tb" id="tAlt">FLIP</div>
+  <div class="tb sm" id="tSnd">SND</div>
+  <div class="tb sm" id="tFs">FULL</div>
+</div>
 <div class="hud pane" id="hint">Walk up to a buggy and press <kbd>E</kbd></div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -950,10 +983,11 @@ function setMyColor(c) { me.color = c; store.set('ratel-color', c); const p = me
 const myVeh = () => me.seat ? vehicles[me.seat.v] : null;
 
 /* ================= input ================= */
-const keys = new Set();
+const keys = new Set(), tkeys = new Set(), held = c => keys.has(c) || tkeys.has(c);
+const TOUCH = { jx: 0, jy: 0, mag: 0, on: false, last: 0 };
 let mouseL = false, mouseR = false, dragging = false, camYaw = 0, camPitch = -0.22, lastMouse = 0, started = false, shake = 0;
 const locked = () => document.pointerLockElement === canvas;
-function tryLock() { try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } catch (e) { } }
+function tryLock() { if (TOUCH.on) return; try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } catch (e) { } }
 addEventListener('keydown', e => {
   if (e.target && e.target.tagName === 'INPUT') return;
   if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
@@ -962,11 +996,81 @@ addEventListener('keydown', e => {
   keys.add(e.code);
 });
 addEventListener('keyup', e => keys.delete(e.code));
-addEventListener('blur', () => { keys.clear(); mouseL = mouseR = dragging = false; });
+addEventListener('blur', () => { keys.clear(); tkeys.clear(); mouseL = mouseR = dragging = false; });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
-canvas.addEventListener('mousedown', e => { if (!started) return; canvas.focus(); initAudio(); if (!locked()) tryLock(); if (e.button === 0) mouseL = true; if (e.button === 2) mouseR = true; dragging = true; });
+canvas.addEventListener('mousedown', e => { if (!started || performance.now() - TOUCH.last < 1000) return; canvas.focus(); initAudio(); if (!locked()) tryLock(); if (e.button === 0) mouseL = true; if (e.button === 2) mouseR = true; dragging = true; });
 addEventListener('mouseup', e => { if (e.button === 0) mouseL = false; if (e.button === 2) mouseR = false; dragging = false; });
 addEventListener('mousemove', e => { if (!started) return; if (locked() || dragging) { camYaw -= e.movementX * 0.0024; camPitch = clamp(camPitch - e.movementY * 0.002, -1.15, 0.85); lastMouse = performance.now(); } });
+/* ---- touch controls ---- */
+let tHudKey = '';
+function setTouch(on) { if (TOUCH.on === on) return; TOUCH.on = on; document.body.classList.toggle('touch', on); tHudKey = ''; }
+if (matchMedia('(pointer: coarse)').matches) setTouch(true);
+addEventListener('pointerdown', e => { if (e.pointerType === 'touch') { TOUCH.last = performance.now(); setTouch(true); } }, true);
+addEventListener('mousemove', e => { if (TOUCH.on && performance.now() - TOUCH.last > 1500 && (e.movementX || e.movementY) && !matchMedia('(pointer: coarse)').matches) setTouch(false); });
+document.addEventListener('gesturestart', e => e.preventDefault());
+{
+  const stick = $('tStick'), knob = $('tKnob'); let sid = null, cx = 0, cy = 0;
+  const moveStick = e => {
+    const R = stick.offsetWidth * 0.42; let dx = e.clientX - cx, dy = e.clientY - cy; const l = Math.hypot(dx, dy);
+    if (l > R) { dx *= R / l; dy *= R / l; }
+    knob.style.transform = `translate(${dx}px,${dy}px)`; TOUCH.jx = dx / R; TOUCH.jy = dy / R; TOUCH.mag = Math.min(1, l / R);
+  };
+  const endStick = () => { sid = null; knob.style.transform = ''; TOUCH.jx = TOUCH.jy = TOUCH.mag = 0; };
+  stick.addEventListener('pointerdown', e => { e.preventDefault(); initAudio(); if (sid !== null) return; sid = e.pointerId; stick.setPointerCapture(sid); const r = stick.getBoundingClientRect(); cx = r.left + r.width / 2; cy = r.top + r.height / 2; moveStick(e); });
+  stick.addEventListener('pointermove', e => { if (e.pointerId === sid) moveStick(e); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(ev, e => { if (e.pointerId === sid) endStick(); });
+  // look / aim: drag on the view itself (any finger that is not on the stick or a button)
+  const looks = new Map();
+  canvas.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch' || !started) return; e.preventDefault(); initAudio(); canvas.setPointerCapture(e.pointerId); looks.set(e.pointerId, [e.clientX, e.clientY]); });
+  canvas.addEventListener('pointermove', e => {
+    const p = looks.get(e.pointerId); if (!p) return;
+    const k = (me.seat && me.seat.k === 'g' && mouseR ? 0.45 : 1) * 620 / Math.max(innerWidth, innerHeight);
+    camYaw -= (e.clientX - p[0]) * 0.0105 * k; camPitch = clamp(camPitch - (e.clientY - p[1]) * 0.0085 * k, -1.15, 0.85);
+    p[0] = e.clientX; p[1] = e.clientY; lastMouse = performance.now();
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(ev, e => looks.delete(e.pointerId));
+  // buttons
+  const btn = (id, down, up) => {
+    const b = $(id); let pid = null;
+    b.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); initAudio(); if (pid !== null) return; pid = e.pointerId; b.setPointerCapture(pid); b.classList.add('on'); if (navigator.vibrate) navigator.vibrate(8); down(); });
+    const rel = e => { if (e.pointerId !== pid) return; pid = null; b.classList.remove('on'); if (up) up(); };
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, rel);
+    b.addEventListener('contextmenu', e => e.preventDefault());
+  };
+  btn('tMain', () => { if (me.seat && me.seat.k === 'g') tkeys.add('KeyF'); else tkeys.add('Space'); }, () => { tkeys.delete('KeyF'); tkeys.delete('Space'); });
+  btn('tUse', () => onKey('KeyE'));
+  btn('tSwap', () => onKey('KeyQ'));
+  btn('tAlt', () => { if (me.seat && me.seat.k === 'g') { mouseR = !mouseR; touchHud(true); } else onKey('KeyR'); });
+  btn('tSnd', () => { onKey('KeyM'); touchHud(true); });
+  const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+  btn('tFs', () => {
+    const d = document, el = d.documentElement;
+    if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+    else { const r = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); const lock = () => { try { const o = screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape'); if (o && o.catch) o.catch(() => { }); } catch (e) { } }; if (r && r.then) r.then(lock, () => { }); else lock(); }
+  });
+  if (!fsOK) $('tFs').classList.add('off');
+}
+function touchHud(force) {
+  if (!TOUCH.on) return;
+  const v = myVeh(), k = v ? me.seat.k : '', near = !v && nearestSeat();
+  const key = [k, !!near, mouseR, muted, v && v.T.gun].join();
+  if (key === tHudKey && !force) return; tHudKey = key;
+  const set = (id, label, show = true) => { const b = $(id); b.textContent = label; b.classList.toggle('off', !show); };
+  set('tMain', k === 'g' ? 'FIRE' : k === 'd' ? 'BRAKE' : 'JUMP', k !== 'p');
+  set('tUse', v ? 'OUT' : 'GET IN', !!v || !!near);
+  set('tSwap', k === 'd' ? (v.T.gun ? 'GUN' : 'SEAT') : 'DRIVE', !!v);
+  set('tAlt', k === 'g' ? (mouseR ? 'ZOOM ON' : 'ZOOM') : 'FLIP', k === 'g' || k === 'd');
+  $('tAlt').classList.toggle('lit', k === 'g' && mouseR);
+  set('tSnd', muted ? 'SND OFF' : 'SND');
+  // drop held actions that no longer fit the seat (e.g. FIRE held while swapping seats)
+  if (k !== 'g') tkeys.delete('KeyF'); if (k === 'g' || k === 'p') tkeys.delete('Space');
+}
+function touchTick(dt) {
+  if (!TOUCH.on || TOUCH.mag < 0.12 || !me.seat || me.seat.k === 'd') return;
+  // in the gun / passenger seat the stick also turns the view, faster near the rim
+  const sp = (mouseR ? 0.6 : 1.6) * TOUCH.mag;
+  camYaw -= TOUCH.jx * sp * dt * 1.5; camPitch = clamp(camPitch - TOUCH.jy * sp * dt, -1.15, 0.85); lastMouse = performance.now();
+}
 document.addEventListener('pointerlockchange', () => { $('lock').style.display = started && !locked() ? 'block' : 'none'; });
 
 function seatWorld(v, k, out) { return v.mesh.seats[k].getWorldPosition(out); }
@@ -1103,9 +1207,10 @@ function updateTargets(dt, now) {
 const _hit = {}, _aim = {}, _mz = new V3(), _md = new V3(), _wq = new THREE.Quaternion(), _lp = new V3(), _a = new V3(), _b = new V3();
 function vehicleControls(v) {
   if (me.seat && me.seat.v === v.id && me.seat.k === 'd') {
-    const th = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-    const st = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
-    const hb = keys.has('Space') ? 1 : 0, o = v.ctrl;
+    let th = (held('KeyW') || held('ArrowUp') ? 1 : 0) - (held('KeyS') || held('ArrowDown') ? 1 : 0);
+    let st = (held('KeyA') || held('ArrowLeft') ? 1 : 0) - (held('KeyD') || held('ArrowRight') ? 1 : 0);
+    if (TOUCH.mag > 0.12) { if (!th && Math.abs(TOUCH.jy) > 0.32) th = TOUCH.jy < 0 ? 1 : -1; if (!st && Math.abs(TOUCH.jx) > 0.3) st = TOUCH.jx < 0 ? 1 : -1; }
+    const hb = held('Space') ? 1 : 0, o = v.ctrl;
     if (o.th !== th || o.st !== st || o.hb !== hb) inputDirty = true;
     v.ctrl = { th, st, hb };
   }
@@ -1235,7 +1340,7 @@ function updateGuns(dt) {
       const t = aimLocal(v, h.p);
       v.tYaw += clamp(angDiff(v.tYaw, t.yaw), -5 * dt, 5 * dt);
       v.tPitch += clamp(clamp(t.pitch, -0.35, 0.95) - v.tPitch, -3 * dt, 3 * dt);
-      const trig = mouseL || keys.has('KeyF');
+      const trig = mouseL || held('KeyF');
       v.spin = trig ? Math.min(1, v.spin + dt * 1.6) : Math.max(0, v.spin - dt * 0.7);
       if (trig && v.spin > 0.65 && !v.over) { v.fireT -= dt; while (v.fireT <= 0) { v.fireT += 1 / 15; fireShot(v, true); v.heat += 0.026; if (v.heat >= 1) { v.over = true; toast('Overheated'); } } }
       else v.fireT = 0;
@@ -1270,14 +1375,15 @@ function updateFoot(dt) {
   f.aL.rotation.z = f.aR.rotation.z = 0;
   if (f.g.parent !== scene) { scene.add(f.g); f.g.rotation.set(0, 0, 0); }
   const fx = Math.sin(camYaw), fz = Math.cos(camYaw);
-  const mv = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const sd = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  let mv = (held('KeyW') || held('ArrowUp') ? 1 : 0) - (held('KeyS') || held('ArrowDown') ? 1 : 0);
+  let sd = (held('KeyD') || held('ArrowRight') ? 1 : 0) - (held('KeyA') || held('ArrowLeft') ? 1 : 0);
+  const stickWalk = !mv && !sd && TOUCH.mag > 0.12; if (stickWalk) { mv = -TOUCH.jy; sd = TOUCH.jx; }
   let dx = fx * mv - fz * sd, dz = fz * mv + fx * sd; const l = Math.hypot(dx, dz);
-  const sp = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 9 : 5.2;
+  const sp = held('ShiftLeft') || held('ShiftRight') || (stickWalk && TOUCH.mag > 0.94) ? 9 : stickWalk ? 5.2 * Math.min(1, 0.25 + TOUCH.mag) : 5.2;
   if (l > 0) { dx /= l; dz /= l; me.yaw += angDiff(me.yaw, Math.atan2(dx, dz)) * Math.min(1, dt * 12); }
   me.spd = lerp(me.spd, l > 0 ? sp : 0, Math.min(1, dt * 10));
   me.pos.x += dx * me.spd * dt; me.pos.z += dz * me.spd * dt; me.vx = dx * me.spd; me.vz = dz * me.spd;
-  if (keys.has('Space') && me.ground) { me.vy = 5.8; me.ground = false; }
+  if (held('Space') && me.ground) { me.vy = 5.8; me.ground = false; }
   me.vy -= 18 * dt; me.pos.y += me.vy * dt;
   if (me.kx || me.kz) { me.pos.x += me.kx * dt; me.pos.z += me.kz * dt; const kd = Math.exp(-dt * (me.ground ? 6 : 1)); me.kx *= kd; me.kz *= kd; if (Math.abs(me.kx) + Math.abs(me.kz) < 0.05) me.kx = me.kz = 0; }
   const g = H(me.pos.x, me.pos.z); if (me.pos.y <= g) { me.pos.y = g; me.vy = 0; me.ground = true; }
@@ -1434,7 +1540,7 @@ function encodeFast(sendV, sendF, sendG, mask) {
   const vs = sendV, n = 7 + vs.length * VREC + (sendF ? 16 : 0) + (sendG ? 6 : 0);
   const b = new ArrayBuffer(n), d = new DataView(b); let o = 7;
   d.setUint8(6, mask & 255);
-  const v0 = myVeh(), firing = sendG && (mouseL || keys.has('KeyF')) && !v0.over;
+  const v0 = myVeh(), firing = sendG && (mouseL || held('KeyF')) && !v0.over;
   d.setUint8(0, (sendF ? 1 : 0) | (sendG ? 2 : 0) | (firing ? 4 : 0)); d.setUint8(1, vs.length); d.setUint32(2, Math.max(0, Math.round(syncNow())) >>> 0, true);
   for (const v of vs) {
     const c = v.ctrl;
@@ -1515,7 +1621,7 @@ function publish(force) {
   }
   let gunNeed = false;
   if (gun) {
-    const f = (mouseL || keys.has('KeyF')) && !v0.over;
+    const f = (mouseL || held('KeyF')) && !v0.over;
     gunNeed = force || !lastGun || now - lastGun.at > 500 || Math.abs(angDiff(v0.tYaw, lastGun.y)) > 0.012 || Math.abs(v0.tPitch - lastGun.p) > 0.012 || f !== lastGun.f || Math.abs(v0.spin - lastGun.s) > 0.12 || Math.abs(v0.heat - lastGun.h) > 0.12;
     if (gunNeed && !why) why = 'gun';
   }
@@ -1841,7 +1947,7 @@ function leaveGame(msg) {
   resetWorld();
   lobbyPresence();
   try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
-  started = false; keys.clear(); mouseL = false; $('tr').hidden = true;
+  started = false; document.body.classList.remove('playing'); keys.clear(); tkeys.clear(); mouseL = false; $('tr').hidden = true;
   try { document.exitPointerLock(); } catch (e) { }
   $('lock').style.display = 'none';
   $('start').classList.remove('hide');
@@ -2003,6 +2109,7 @@ function frame(now) {
   if (composer) composer.render(); else renderer.render(scene, camera);
 }
 function step(dt, now, raw) {
+  touchTick(dt);
   SANDU.uTime.value = now / 1000;
   updatePhysics(Math.min(raw == null ? dt : raw, 0.25), dt);
   updateFoot(dt);
@@ -2015,10 +2122,10 @@ function step(dt, now, raw) {
   updateProps(now);
   updateEffects(dt);
   updateCamera(dt, now);
-  if (started) { updateHud(); updateLabels(); updateAudio(); publish(false); }
+  if (started) { updateHud(); touchHud(); updateLabels(); updateAudio(); publish(false); }
   secT += dt; if (secT > 0.5) { secT = 0; checkSeat(); adoptOrphans(now); }
 }
-window.__ratel = { audio: () => ({ state: AC && AC.state, voices: [...VOICES].map(([id, vc]) => ({ id, engine: +vc.g.gain.value.toFixed(3), skid: +vc.sg.gain.value.toFixed(3), whine: +vc.wg.gain.value.toFixed(3) })) }), NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H, SAND, RUT };
+window.__ratel = { audio: () => ({ state: AC && AC.state, voices: [...VOICES].map(([id, vc]) => ({ id, engine: +vc.g.gain.value.toFixed(3), skid: +vc.sg.gain.value.toFixed(3), whine: +vc.wg.gain.value.toFixed(3) })) }), NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H, SAND, RUT, TOUCH, tkeys, setTouch };
 
 /* ================= start ================= */
 const sw = $('sw');
@@ -2029,7 +2136,7 @@ nameIn.addEventListener('input', () => { me.name = nameIn.value.slice(0, 16) || 
 nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') nameIn.blur(); });
 const go = $('go'); go.disabled = false; go.textContent = 'Play solo'; go.classList.remove('alt'); clearTimeout(window.__loadTimer);
 function begin() {
-  started = true; $('start').classList.add('hide'); canvas.focus(); initAudio(); tryLock();
+  started = true; document.body.classList.add('playing'); $('start').classList.add('hide'); canvas.focus(); initAudio(); tryLock();
   me.name = (nameIn.value.trim() || me.name).slice(0, 16);
   camYaw = Math.atan2(-me.pos.x, 5 - me.pos.z); camPitch = -0.18;
   renderRoster(); setStatus(); publish(true);
