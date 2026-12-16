@@ -13,6 +13,10 @@ A small multiplayer desert buggy game built with Three.js. Drive an armed off-ro
 
 Red and blue fuel drums explode when shot (3 hits) or rammed; blasts throw nearby vehicles and players, knock over targets and set off drums close by. Crates splinter when shot or rammed. Cacti stop you at low speed but snap if you hit them hard. Everything respawns after a while and breakage is shared between all players.
 
+## Desert
+- Every wheel digs a continuous rut into the sand: a darker pressed groove with raised berms either side. Ruts get deeper when the wheel is loaded or spinning, and fade out after about a minute.
+- The sand uses a custom shader: strong light/shade contrast on the dune faces, a warm glow along the edges, a soft sheen towards the sun and small glints up close. The outer desert has wind-swept dune ridges with sharp crests.
+
 ## How to play
 
 - **On foot:** WASD move, Shift sprint, Space jump, E get into the nearest free seat
