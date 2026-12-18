@@ -580,10 +580,10 @@ function buildPerson(color) {
   return { g, lL, lR, aL, aR, color };
 }
 function posePerson(p, mode, ph, amt) {
-  if (mode === 'walk') { const s = Math.sin(ph) * 0.75 * amt; p.lL.rotation.x = s; p.lR.rotation.x = -s; p.aL.rotation.x = -s * 0.8; p.aR.rotation.x = s * 0.8; p.g.position.y = Math.abs(Math.cos(ph)) * 0.05 * amt; }
-  else if (mode === 'sit') { p.lL.rotation.x = p.lR.rotation.x = -1.45; p.aL.rotation.x = p.aR.rotation.x = -1.05; p.g.position.y = 0; }
-  else if (mode === 'ride') { p.lL.rotation.x = p.lR.rotation.x = -1.45; p.aL.rotation.x = p.aR.rotation.x = -0.35; p.g.position.y = 0; }
-  else if (mode === 'gun') { p.lL.rotation.x = 0.15; p.lR.rotation.x = -0.2; p.aL.rotation.x = p.aR.rotation.x = -1.35; p.g.position.y = 0; }
+  if (mode === 'walk') { const s = Math.sin(ph) * 0.75 * amt; p.lL.rotation.x = s; p.lR.rotation.x = -s; p.aL.rotation.x = -s * 0.8; p.aR.rotation.x = s * 0.8; p.bob = Math.abs(Math.cos(ph)) * 0.05 * amt; }
+  else if (mode === 'sit') { p.lL.rotation.x = p.lR.rotation.x = -1.45; p.aL.rotation.x = p.aR.rotation.x = -1.05; p.bob = 0; p.g.position.y = 0; }
+  else if (mode === 'ride') { p.lL.rotation.x = p.lR.rotation.x = -1.45; p.aL.rotation.x = p.aR.rotation.x = -0.35; p.bob = 0; p.g.position.y = 0; }
+  else if (mode === 'gun') { p.lL.rotation.x = 0.15; p.lR.rotation.x = -0.2; p.aL.rotation.x = p.aR.rotation.x = -1.35; p.bob = 0; p.g.position.y = 0; }
   else if (mode === 'air') { p.lL.rotation.x = -0.5; p.lR.rotation.x = 0.3; p.aL.rotation.x = p.aR.rotation.x = -2.4; }
 }
 
@@ -923,7 +923,10 @@ function rutRow(slot, row, p, side, n, hs, depth, birth) {
   }
 }
 function addRut(st, p, fwd, n, hs, depth) {
+  // orient by the way the wheel actually travelled (reversing / sliding), so the strip always faces up
+  if (st.last) { _rb.subVectors(p, st.last.p); _rb.y = 0; if (_rb.lengthSq() > 1e-4 && _rb.dot(fwd) < 0) fwd = _rnm.copy(fwd).negate(); }
   _rs.crossVectors(fwd, n).normalize();
+  if (st.last && _rs.dot(st.last.s) < 0) st.last.s.negate(); // direction changed: keep both rows of this segment consistent
   const t = SANDU.uTime.value;
   if (st.last && st.last.p.distanceToSquared(p) < 2.5 * 2.5) {
     const sl = RUT.i; RUT.i = (RUT.i + 1) % RUT.max;
@@ -1385,6 +1388,7 @@ function updateVehicleVisual(v, dt) {
     if (Math.random() < chance * dt * 30) { _mw.copy(T.mounts[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z) + 0.2; spawnDust(_mw, 0.8 + Math.min(spd, 25) / 25); }
     _mw.copy(T.mounts[i]).applyQuaternion(v.rq).add(v.rpos); _mw.y = H(_mw.x, _mw.z);
     const rs = v.ruts[i];
+    if (H(_mw.x, _mw.z) > baseH(_mw.x, _mw.z) + 0.02) { rs.last = null; continue; } // concrete ramp: no rut
     if (!rs.last || rs.last.p.distanceToSquared(_mw) > 0.32 * 0.32) {
       groundNormal(_mw.x, _mw.z, _n); _fw.set(0, 0, 1).applyQuaternion(v.rq); if (i < 2) _fw.applyAxisAngle(_n, v.steer);
       const load = clamp((T.L - v.wOff[i]) / T.L, 0.2, 1);
@@ -1756,7 +1760,7 @@ function updateRemotes(dt) {
       rp.yaw += angDiff(rp.yaw, rp.tyaw) * Math.min(1, dt * 12);
       rp.ph += dt * rp.spd * 1.7; f.g.position.copy(rp.pos); f.g.rotation.y = rp.yaw;
       const air = !rp.fs.g;
-      posePerson(f, air ? 'air' : 'walk', rp.ph, clamp(rp.spd / 5, 0, 1.3));
+      f.bob = 0; posePerson(f, air ? 'air' : 'walk', rp.ph, clamp(rp.spd / 5, 0, 1.3)); f.g.position.y = rp.pos.y + f.bob;
     } else if (f.g.parent) f.g.parent.remove(f.g);
   }
 }
@@ -2288,7 +2292,7 @@ function step(dt, now, raw) {
   if (started) { updateHud(); touchHud(); updateLabels(); updateAudio(); publish(false); }
   secT += dt; if (secT > 0.5) { secT = 0; checkSeat(); adoptOrphans(now); }
 }
-window.__ratel = { audio: () => ({ state: AC && AC.state, voices: [...VOICES].map(([id, vc]) => ({ id, engine: +vc.g.gain.value.toFixed(3), skid: +vc.sg.gain.value.toFixed(3), whine: +vc.wg.gain.value.toFixed(3) })) }), NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H, SAND, RUT, TOUCH, tkeys, setTouch, Q, setQuality, perfTick, syncPools, POOL_LIST, get renderer() { return renderer; }, get scene() { return scene; }, get composer() { return composer; }, sun, camera, updatePhysics, updateRemotes, updateVehicleVisual, updateGuns, updateTargets, updateProps, updateEffects, updateCamera, updateHud, updateLabels, updateAudio };
+window.__ratel = { audio: () => ({ state: AC && AC.state, voices: [...VOICES].map(([id, vc]) => ({ id, engine: +vc.g.gain.value.toFixed(3), skid: +vc.sg.gain.value.toFixed(3), whine: +vc.wg.gain.value.toFixed(3) })) }), NETSTAT, SOLIDS, PROPS, destroyProp, me, vehicles, TARGETS, remotes, keys, step, setMouse: (l) => { mouseL = l; }, aim: (y, p) => { camYaw = y; camPitch = p; lastMouse = performance.now(); }, enterSeat, exitSeat, get room() { return room; }, get net() { return net; }, joinGame, leaveGame, get myPeer() { return myPeer; }, castRay, H, baseH, SAND, RUT, TOUCH, tkeys, setTouch, Q, setQuality, perfTick, syncPools, POOL_LIST, get renderer() { return renderer; }, get scene() { return scene; }, get composer() { return composer; }, sun, camera, updatePhysics, updateRemotes, updateVehicleVisual, updateGuns, updateTargets, updateProps, updateEffects, updateCamera, updateHud, updateLabels, updateAudio };
 
 /* ================= start ================= */
 const sw = $('sw');
